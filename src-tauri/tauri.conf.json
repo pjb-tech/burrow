@@ -12,9 +12,10 @@
       {
         "title": "Burrow",
         "width": 1100,
-        "height": 760,
+        "height": 700,
+        "center": true,
         "minWidth": 880,
-        "minHeight": 600
+        "minHeight": 560
       }
     ],
     "security": {
