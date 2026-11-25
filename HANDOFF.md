@@ -1,0 +1,40 @@
+# Burrow: handoff (paused 11/25/2026)
+
+Project: `~/Projects/burrow`, private repo https://github.com/pjb-tech/burrow, GPL-3.0-or-later, fully AI-coded
+(notice at the top of the README and as a banner in the app). Rust + Tauri v2, plain HTML/CSS/JS UI in `ui/`,
+app catalog in `catalog/apps.toml` (compiled into the binary).
+
+## Released
+- **v0.1.1** (initial release, pre-release; at pause the build was: in_progress , run 45563480451 - check `gh run view 45563480451`): Linux AppImage, Windows NSIS installer and portable EXE, SHA256SUMS.txt.
+  - The release workflow runs the Security workflow first (cargo audit, cargo deny, clippy -D warnings, tests, gitleaks).
+- v0.1.0 was tagged before most features landed; v0.1.1 supersedes it.
+
+## Features
+- Home: system detection (OS, distro + brand color, desktop, package managers, AUR helper).
+- Apps: scan installed catalog apps; save/load profiles (`<backup folder>/Burrow/profiles/<host>.json`); install via
+  winget / pacman (only if the repos have it, else AUR) / apt / dnf / zypper / Flatpak (per user). Distro packages in one
+  pkexec call; AUR in a visible terminal (real exit code).
+- Backups: dated snapshots with SHA-256 manifest, restore preview, safety copies, damaged-file detection.
+- Online backups: rclone with Burrow's own config (`~/.config/burrow/rclone.conf`), 9 services, encryption on by
+  default (crypt section written by Burrow, passphrase obscured like `rclone obscure`), copy-only uploads, auto upload.
+- Syncthing: install + open, with a short guide.
+- Log file: `~/.local/share/burrow/logs/` (`%LOCALAPPDATA%\burrow\logs` on Windows).
+
+## Tested
+- CachyOS VM (`/mnt/games/VMs/cachyos.conf`, user vmtest): detection, app scan, profile save, AUR install (brave-bin via
+  Shelly), backup + restore (checksums verified).
+- Not yet tested: online backup sign-in/upload (needs the user's cloud account), Syncthing, the Windows build.
+
+## Next
+1. User tests online backups in the CachyOS VM (launch Burrow from Dolphin so pkexec/terminals work).
+2. Test the Windows build in the Windows 11 VM (`/mnt/games/VMs/windows-11.conf`).
+3. Game saves via the Ludusavi manifest (not built yet).
+4. Ask the user which extras to add: OS images, quick tweaks, dual-boot sharing.
+5. More distro-specific app lists.
+
+## Build notes
+- Security checks before every release (standing rule): `cd src-tauri && cargo audit --deny warnings && cargo deny check
+  && cargo clippy --all-targets -- -D warnings && cargo test`, plus `gitleaks git --redact .`. Reviewed exceptions:
+  `src-tauri/.cargo/audit.toml` (GTK3 stack + optional chrono) - re-check them each release.
+- Local AppImage: `NO_STRIP=true cargo tauri build --bundles appimage` (linuxdeploy's strip fails on Arch).
+- Release: bump version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `ui/index.html`, then tag `vX.Y.Z`.
