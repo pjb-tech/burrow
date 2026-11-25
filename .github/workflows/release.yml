@@ -25,7 +25,9 @@ jobs:
             files: src-tauri/target/release/bundle/appimage/*.AppImage
           - os: windows-latest
             artifact: windows
-            files: src-tauri/target/release/bundle/nsis/*-setup.exe
+            files: |
+              src-tauri/target/release/bundle/nsis/*-setup.exe
+              Burrow-*-portable.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +51,12 @@ jobs:
       - name: Build
         shell: bash
         run: cargo tauri build
+      - name: Portable EXE (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
+          cp src-tauri/target/release/burrow.exe "Burrow-${ver}-portable.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -77,7 +85,7 @@ jobs:
           body: |
             > **Fully AI-coded app.** Every line of Burrow was written by an AI assistant. Keep your own copies of anything you can't lose.
 
-            - **Windows:** run the `-setup.exe` installer (Windows may warn about an unknown publisher: More info → Run anyway).
+            - **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).
             - **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.
 
             `SHA256SUMS.txt` lets you check the downloads weren't changed.
