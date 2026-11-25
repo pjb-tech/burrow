@@ -30,7 +30,7 @@ jobs:
           - os: windows-latest
             artifact: windows
             files: |
-              src-tauri/target/release/bundle/nsis/*-setup.exe
+              Burrow_*-setup.exe
               Burrow-*-portable.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -75,6 +75,8 @@ jobs:
         run: |
           ver=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
           cp src-tauri/target/release/burrow.exe "Burrow-${ver}-portable.exe"
+          # the installer too, so both sit at the top of the artifact (the release step picks up *.exe there)
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
