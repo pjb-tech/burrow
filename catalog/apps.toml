@@ -35,6 +35,15 @@ flatpak = "com.brave.Browser"
 note = "Use Brave Sync for bookmarks and passwords."
 
 [[app]]
+id = "brave-origin"
+name = "Brave Origin"
+category = "Browsers"
+winget = "Brave.BraveOrigin"
+pacman = "brave-origin-bin"
+aur = "brave-origin-bin"
+note = "Use Brave Sync for bookmarks and passwords."
+
+[[app]]
 id = "chrome"
 name = "Google Chrome"
 category = "Browsers"

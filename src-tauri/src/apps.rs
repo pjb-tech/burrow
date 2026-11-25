@@ -43,6 +43,8 @@ fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
 /// Package names / IDs installed on this PC, per package manager.
 struct Installed {
     native: HashSet<String>,
+    /// Arch-based: every package the configured repos offer (CachyOS has some that Arch doesn't)
+    repo: HashSet<String>,
     flatpak: HashSet<String>,
     winget: HashSet<String>,
 }
@@ -58,9 +60,10 @@ fn installed(sys: &SystemInfo) -> Installed {
     } else {
         HashSet::new()
     };
+    let repo = if has("pacman") { lines("pacman", &["-Slq"]) } else { HashSet::new() };
     let flatpak = if has("flatpak") { lines("flatpak", &["list", "--app", "--columns=application"]) } else { HashSet::new() };
     let winget = if has("winget") { winget_installed() } else { HashSet::new() };
-    Installed { native, flatpak, winget }
+    Installed { native, repo, flatpak, winget }
 }
 
 fn winget_installed() -> HashSet<String> {
@@ -82,14 +85,17 @@ fn winget_installed() -> HashSet<String> {
     out
 }
 
-/// How an app would be installed on this system (None = not available here).
-pub fn method_for(app: &App, sys: &SystemInfo) -> Option<String> {
+/// How an app would be installed on this system (None = not available here). `repo` = what the
+/// pacman repos offer, so a package only CachyOS (or another derivative) ships falls back to the AUR.
+fn method_with(app: &App, sys: &SystemInfo, repo: Option<&HashSet<String>>) -> Option<String> {
     let has = |m: &str| sys.managers.iter().any(|x| x == m);
     if sys.os == "windows" {
         return app.winget.as_ref().filter(|_| has("winget")).map(|_| "winget".into());
     }
     for (m, pkg) in [("pacman", &app.pacman), ("apt", &app.apt), ("dnf", &app.dnf), ("zypper", &app.zypper)] {
-        if has(m) && pkg.is_some() {
+        let Some(pkg) = pkg else { continue };
+        // pacman: only if this system's repos really have it, otherwise fall through to the AUR
+        if has(m) && !(m == "pacman" && repo.is_some_and(|r| !r.is_empty() && !r.contains(pkg))) {
             return Some(m.into());
         }
     }
@@ -115,7 +121,7 @@ pub fn scan(sys: &SystemInfo) -> Vec<CatalogEntry> {
                 || a.flatpak.as_ref().is_some_and(|f| inst.flatpak.contains(f))
                 || a.winget.as_ref().is_some_and(|w| inst.winget.contains(&w.to_lowercase()));
             CatalogEntry { id: a.id.clone(), name: a.name.clone(), category: a.category.clone(),
-                installed: is_installed, method: method_for(&a, sys), note: a.note.clone() }
+                installed: is_installed, method: method_with(&a, sys, Some(&inst.repo)), note: a.note.clone() }
         })
         .collect()
 }
@@ -166,8 +172,9 @@ fn shq(s: &str) -> String {
 /// password), AUR packages in a terminal window so the AUR helper can ask for the password there.
 /// Windows: winget, one app at a time.
 pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize {
+    let repo = if sys.managers.iter().any(|m| m == "pacman") { lines("pacman", &["-Slq"]) } else { HashSet::new() };
     let apps: Vec<(App, String)> = ids.iter().filter_map(|id| catalog::find(id))
-        .filter_map(|a| method_for(&a, sys).map(|m| (a, m))).collect();
+        .filter_map(|a| method_with(&a, sys, Some(&repo)).map(|m| (a, m))).collect();
     let mut ok = 0;
     if sys.os == "windows" {
         for (a, _) in &apps {
@@ -216,8 +223,11 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
                 "shelly" => format!("shelly install aur --no-confirm --needed {pkgs}"),
                 h => format!("{h} -S --needed --noconfirm {pkgs}"),
             };
-            if run_in_terminal(&format!("{inner}; echo; echo 'Done - you can close this window.'"), log) {
+            if run_in_terminal(&inner, log) {
                 ok += aur.len();
+                log("    + installed".into());
+            } else {
+                log(format!("    ! {helper} reported a problem - see the terminal window"));
             }
         }
     }
@@ -228,7 +238,9 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
 fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
     let done = std::env::temp_dir().join(format!("burrow-term-{}.done", std::process::id()));
     let _ = std::fs::remove_file(&done);
-    let full = format!("{script}; touch {}", shq(&done.to_string_lossy()));
+    // The script's exit code goes into the done-file, so a failed install isn't reported as a success.
+    let full = format!("{script}; rc=$?; echo; if [ $rc -eq 0 ]; then echo 'Done - you can close this window.'; \
+        else echo \"Something went wrong (exit $rc) - see above.\"; fi; echo $rc > {}", shq(&done.to_string_lossy()));
     let terms: [(&str, &[&str]); 5] = [("konsole", &["--nofork", "--hold", "-e"]), ("kitty", &["--hold"]),
         ("alacritty", &["--hold", "-e"]), ("gnome-terminal", &["--wait", "--"]), ("xterm", &["-hold", "-e"])];
     let Some((t, args)) = terms.iter().find(|(t, _)| on_path(t)) else {
@@ -243,18 +255,20 @@ fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
     // Finished when the script says so, or when the window is closed (these terminals all stay in the
     // foreground with the options above).
     loop {
-        if done.exists() {
-            let _ = std::fs::remove_file(&done);
-            return true;
+        if let Ok(rc) = std::fs::read_to_string(&done) {
+            if !rc.trim().is_empty() {
+                let _ = std::fs::remove_file(&done);
+                return rc.trim() == "0";
+            }
         }
         if let Ok(Some(_)) = child.try_wait() {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            let finished = done.exists();
+            let rc = std::fs::read_to_string(&done).unwrap_or_default();
             let _ = std::fs::remove_file(&done);
-            if !finished {
+            if rc.trim().is_empty() {
                 log("- the terminal was closed before the AUR step finished".into());
             }
-            return finished;
+            return rc.trim() == "0";
         }
         std::thread::sleep(std::time::Duration::from_millis(800));
     }

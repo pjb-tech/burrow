@@ -36,9 +36,17 @@ fn backup_folder() -> Result<PathBuf, String> {
         .ok_or_else(|| "Choose a backup folder first (Backups > Backup folder).".into())
 }
 
-/// Send a line to the log panel in the window.
+/// Send a line to the log panel in the window, and to today's log file
+/// (~/.local/share/burrow/logs or %LOCALAPPDATA%\burrow\logs).
 fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
+    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(format!("burrow-{}.log", chrono::Local::now().format("%Y-%m-%d")));
     move |line: String| {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+            let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%H:%M:%S"));
+        }
         let _ = app.emit("log", line);
     }
 }
