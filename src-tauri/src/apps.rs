@@ -1,7 +1,7 @@
 //! Apps: find which catalog apps are installed, save them as a profile, and reinstall a profile.
 
 use crate::catalog::{self, App};
-use crate::system::{on_path, SystemInfo};
+use crate::system::SystemInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
@@ -258,7 +258,7 @@ pub fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
         else echo \"Something went wrong (exit $rc) - see above.\"; fi; echo $rc > {}", shq(&done.to_string_lossy()));
     let terms: [(&str, &[&str]); 5] = [("konsole", &["--nofork", "--hold", "-e"]), ("kitty", &["--hold"]),
         ("alacritty", &["--hold", "-e"]), ("gnome-terminal", &["--wait", "--"]), ("xterm", &["-hold", "-e"])];
-    let Some((t, args)) = terms.iter().find(|(t, _)| on_path(t)) else {
+    let Some((t, args)) = terms.iter().find(|(t, _)| crate::system::on_path(t)) else {
         log("! no terminal app found to run the AUR step in".into());
         return false;
     };
