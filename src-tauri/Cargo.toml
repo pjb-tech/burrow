@@ -28,7 +28,7 @@ walkdir = "2"
 gethostname = "0.5"
 aes = "0.8"
 ctr = "0.9"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.2"
 
 [profile.release]
