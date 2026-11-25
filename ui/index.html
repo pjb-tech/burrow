@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Burrow</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="ai-banner" role="note">
+    <strong>Fully AI-coded app.</strong> Every line of Burrow was written by an AI assistant. Keep your own copies of
+    anything you can't afford to lose.
+    <button id="ai-banner-close" aria-label="Hide this notice">×</button>
+  </div>
+
+  <div id="shell">
+    <nav id="side">
+      <div class="brand"><img src="icon.png" alt=""><span>Burrow</span></div>
+      <div id="os-badge" class="badge">…</div>
+      <button class="nav active" data-page="home"><span class="ico">⌂</span>Home</button>
+      <button class="nav" data-page="apps"><span class="ico">⬇</span>Apps</button>
+      <button class="nav" data-page="backups"><span class="ico">⟲</span>Backups</button>
+      <div class="side-bottom">
+        <div id="version" class="dim">Burrow 0.1.0</div>
+      </div>
+    </nav>
+
+    <main>
+      <!-- Home -->
+      <section id="page-home" class="page active">
+        <h1>Welcome to Burrow</h1>
+        <p class="sub">Back up your settings and reinstall your apps, on Windows and Linux.</p>
+        <div class="cards3">
+          <div class="card step" data-goto="backups">
+            <div class="num">1</div><h3>Choose a backup folder</h3>
+            <p>An external drive, a second disk or a network folder. Your backups and app profiles go there.</p>
+          </div>
+          <div class="card step" data-goto="apps">
+            <div class="num">2</div><h3>Save your apps</h3>
+            <p>Burrow finds the apps installed on this PC and saves them as a profile you can reinstall later.</p>
+          </div>
+          <div class="card step" data-goto="backups">
+            <div class="num">3</div><h3>Back up their settings</h3>
+            <p>Dated snapshots of your app settings, checked with SHA-256, with a preview before every restore.</p>
+          </div>
+        </div>
+        <h2>This PC</h2>
+        <div class="card" id="sysinfo">Detecting…</div>
+      </section>
+
+      <!-- Apps -->
+      <section id="page-apps" class="page">
+        <h1>Apps</h1>
+        <p class="sub">Save the apps on this PC as a profile, or install apps - from a profile or from the list.</p>
+        <div class="toolbar">
+          <input id="app-search" type="search" placeholder="Search apps…">
+          <span class="grow"></span>
+          <button id="apps-profile-load">Load a profile…</button>
+          <button id="apps-profile-save">Save this PC's apps as a profile</button>
+        </div>
+        <div id="apps-list" class="list">Scanning this PC…</div>
+        <div class="actions">
+          <span id="apps-count" class="dim"></span>
+          <span class="grow"></span>
+          <button id="apps-select-missing">Select everything not installed</button>
+          <button id="apps-install" class="primary">Install selected</button>
+        </div>
+      </section>
+
+      <!-- Backups -->
+      <section id="page-backups" class="page">
+        <h1>Backups</h1>
+        <p class="sub">Back up app settings as dated snapshots, and restore them on this or a new PC.</p>
+        <div class="card row">
+          <div class="grow"><div class="label">Backup folder</div><div id="dest" class="mono dim">not chosen yet</div></div>
+          <button id="dest-pick">Choose…</button>
+        </div>
+        <h2>Back up</h2>
+        <div id="bk-list" class="list">Looking for app settings…</div>
+        <div class="actions">
+          <span class="grow"></span>
+          <button id="bk-run" class="primary">Back up selected</button>
+        </div>
+        <h2>Restore</h2>
+        <div id="snap-list" class="list"><div class="dim pad">No snapshots yet.</div></div>
+      </section>
+
+      <div id="log" class="mono" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <dialog id="dlg">
+    <h2 id="dlg-title"></h2>
+    <div id="dlg-body"></div>
+    <div class="actions"><span class="grow"></span><button id="dlg-cancel">Cancel</button><button id="dlg-ok" class="primary">OK</button></div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

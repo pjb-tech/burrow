@@ -1,0 +1,201 @@
+// Burrow interface. Talks to the Rust side only through its built-in commands.
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+let SYS = null;
+let busy = false;
+
+// ---------- log panel
+function log(line) {
+  const el = $("#log");
+  const s = line.trimStart();
+  const cls = s.startsWith("===") ? "head" : s.startsWith("+") ? "good" : s.startsWith("!") ? "bad"
+    : s.startsWith("-") ? "dim" : "";
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = line;
+  el.appendChild(div);
+  el.scrollTop = el.scrollHeight;
+}
+listen("log", (e) => log(e.payload));
+
+function setBusy(on) {
+  busy = on;
+  document.querySelectorAll("main button").forEach((b) => (b.disabled = on));
+}
+
+async function run(fn) {
+  if (busy) return;
+  setBusy(true);
+  try { return await fn(); }
+  catch (e) { log("! " + e); }
+  finally { setBusy(false); }
+}
+
+// ---------- dialog helper
+function ask(title, html, okText = "OK", showCancel = true) {
+  return new Promise((resolve) => {
+    $("#dlg-title").textContent = title;
+    $("#dlg-body").innerHTML = html;
+    $("#dlg-ok").textContent = okText;
+    $("#dlg-cancel").style.display = showCancel ? "" : "none";
+    const dlg = $("#dlg");
+    const done = (v) => { dlg.close(); resolve(v); };
+    $("#dlg-ok").onclick = () => done(true);
+    $("#dlg-cancel").onclick = () => done(false);
+    dlg.oncancel = () => resolve(false);
+    dlg.showModal();
+  });
+}
+
+// ---------- navigation + banner
+document.querySelectorAll(".nav").forEach((b) => b.addEventListener("click", () => show(b.dataset.page)));
+document.querySelectorAll("[data-goto]").forEach((c) => c.addEventListener("click", () => show(c.dataset.goto)));
+function show(page) {
+  document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
+  if (page === "apps" && !appsLoaded) loadApps();
+  if (page === "backups") loadBackups();
+}
+$("#ai-banner-close").addEventListener("click", () => { $("#ai-banner").remove(); document.body.classList.add("no-banner"); });
+
+// ---------- home
+async function loadSystem() {
+  SYS = await invoke("system_info");
+  const badge = $("#os-badge");
+  badge.textContent = SYS.name;
+  badge.style.background = SYS.color;
+  const mgrs = SYS.managers.length ? SYS.managers.join(", ") : "none found";
+  $("#sysinfo").innerHTML = `<div class="kv">
+    <div>System</div><div>${esc(SYS.name)}</div>
+    <div>Desktop</div><div>${esc(SYS.desktop || "-")}</div>
+    <div>Computer name</div><div>${esc(SYS.hostname)}</div>
+    <div>Installs apps with</div><div>${esc(mgrs)}${SYS.aur_helper ? ", AUR via " + esc(SYS.aur_helper) : ""}</div></div>`;
+  log(`Ready on ${SYS.name}.`);
+}
+
+// ---------- apps
+let appsLoaded = false, APPS = [];
+const METHOD = { winget: "winget", pacman: "pacman", aur: "AUR", apt: "apt", dnf: "dnf", zypper: "zypper", flatpak: "Flatpak" };
+
+async function loadApps() {
+  appsLoaded = true;
+  $("#apps-list").innerHTML = `<div class="pad dim">Scanning this PC…</div>`;
+  APPS = await invoke("apps_scan");
+  renderApps();
+}
+
+function renderApps(selected = null) {
+  const q = $("#app-search").value.trim().toLowerCase();
+  const prev = selected ?? new Set([...document.querySelectorAll("#apps-list input:checked")].map((c) => c.value));
+  const groups = {};
+  APPS.filter((a) => !q || a.name.toLowerCase().includes(q) || a.category.toLowerCase().includes(q))
+    .forEach((a) => (groups[a.category] ??= []).push(a));
+  let html = "";
+  for (const [g, list] of Object.entries(groups)) {
+    html += `<div class="group">${esc(g)}</div>`;
+    for (const a of list) {
+      const can = !!a.method;
+      const status = a.installed ? `<span class="chip ok">INSTALLED</span>`
+        : can ? `<span class="chip">${esc(METHOD[a.method])}</span>` : `<span class="chip off">NOT AVAILABLE HERE</span>`;
+      html += `<label class="item${can ? "" : " disabled"}">
+        <input type="checkbox" value="${esc(a.id)}" ${prev.has(a.id) ? "checked" : ""} ${can ? "" : "disabled"}>
+        <span><span class="name">${esc(a.name)}</span>${a.note ? `<br><span class="note">${esc(a.note)}</span>` : ""}</span>
+        <span class="meta">${status}</span></label>`;
+    }
+  }
+  $("#apps-list").innerHTML = html || `<div class="pad dim">No apps match.</div>`;
+  const inst = APPS.filter((a) => a.installed).length;
+  $("#apps-count").textContent = `${inst} of ${APPS.length} catalog apps are installed on this PC`;
+}
+$("#app-search").addEventListener("input", () => renderApps());
+$("#apps-select-missing").addEventListener("click", () =>
+  renderApps(new Set(APPS.filter((a) => !a.installed && a.method).map((a) => a.id))));
+
+$("#apps-profile-save").addEventListener("click", () => run(async () => {
+  const ids = APPS.filter((a) => a.installed).map((a) => a.id);
+  if (!ids.length) return log("- none of the catalog apps are installed here yet");
+  const path = await invoke("profile_save", { ids });
+  log(`+ Saved a profile with ${ids.length} app(s): ${path}`);
+}));
+
+$("#apps-profile-load").addEventListener("click", () => run(async () => {
+  const profiles = await invoke("profile_list");
+  if (!profiles.length) return ask("No profiles yet", "<p>Save this PC's apps as a profile first, or choose the backup folder that holds your profiles.</p>", "OK", false);
+  const rows = profiles.map((p, i) => `<label class="item"><input type="radio" name="prof" value="${i}" ${i ? "" : "checked"}>
+    <span><span class="name">${esc(p.profile.host)}</span><br><span class="note">${esc(p.profile.made_on)} · ${esc(p.profile.created)} · ${p.profile.apps.length} apps</span></span></label>`).join("");
+  if (!(await ask("Load a profile", `<div class="list">${rows}</div><p class="note">The apps from the profile get selected below; nothing is installed until you press Install selected.</p>`, "Select its apps"))) return;
+  const i = +document.querySelector("input[name=prof]:checked").value;
+  const ids = new Set(profiles[i].profile.apps);
+  renderApps(new Set(APPS.filter((a) => ids.has(a.id) && !a.installed && a.method).map((a) => a.id)));
+  log(`Selected the apps from ${profiles[i].profile.host}'s profile that aren't installed here yet.`);
+}));
+
+$("#apps-install").addEventListener("click", () => run(async () => {
+  const ids = [...document.querySelectorAll("#apps-list input:checked")].map((c) => c.value);
+  if (!ids.length) return log("- select at least one app");
+  const names = ids.map((id) => APPS.find((a) => a.id === id)).map((a) => `<li>${esc(a.name)} <span class="note">(${esc(METHOD[a.method])})</span></li>`).join("");
+  const how = SYS.os === "windows" ? "Windows may ask for permission for some installers."
+    : "Your system asks for your password once for distro packages; Flatpaks need no password; AUR packages open a terminal.";
+  if (!(await ask(`Install ${ids.length} app(s)?`, `<ul>${names}</ul><p class="note">${how}</p>`, "Install"))) return;
+  await invoke("apps_install", { ids });
+  appsLoaded = false;
+  await loadApps();
+}));
+
+// ---------- backups
+async function loadBackups() {
+  const s = await invoke("get_settings");
+  $("#dest").textContent = s.backup_folder || "not chosen yet";
+  const cands = await invoke("backup_candidates");
+  $("#bk-list").innerHTML = cands.map((c) => `<label class="item${c.found ? "" : " disabled"}">
+      <input type="checkbox" value="${esc(c.id)}" ${c.found ? "checked" : "disabled"}>
+      <span><span class="name">${esc(c.name)}</span>${c.note ? `<br><span class="note">${esc(c.note)}</span>` : ""}</span>
+      <span class="meta">${c.found ? `<span class="chip ok">FOUND</span>` : `<span class="chip off">NOT ON THIS PC</span>`}</span></label>`).join("");
+  if (s.backup_folder) loadSnapshots();
+}
+
+$("#dest-pick").addEventListener("click", () => run(async () => {
+  const p = await invoke("pick_folder");
+  if (!p) return;
+  await invoke("set_backup_folder", { path: p });
+  log(`+ Backups go to ${p}`);
+  await loadBackups();
+}));
+
+$("#bk-run").addEventListener("click", () => run(async () => {
+  const ids = [...document.querySelectorAll("#bk-list input:checked")].map((c) => c.value);
+  if (!ids.length) return log("- select at least one app");
+  await invoke("backup_create", { ids });
+  await loadSnapshots();
+}));
+
+async function loadSnapshots() {
+  let snaps = [];
+  try { snaps = await invoke("backup_list"); } catch (e) { return; }
+  $("#snap-list").innerHTML = snaps.length ? snaps.map((s, i) => `<div class="item" data-i="${i}">
+      <span><span class="name">${esc(s.created.replace("_", "  ").replace(/-(\d\d)-(\d\d)$/, ":$1:$2"))}</span>
+      <br><span class="note">${esc(s.host)} · ${esc(s.system)} · ${s.apps.length} app(s), ${s.files} file(s)</span></span>
+      <span class="meta"><button data-restore="${i}">Restore…</button></span></div>`).join("")
+    : `<div class="dim pad">No snapshots yet.</div>`;
+  document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    restoreFlow(snaps[+b.dataset.restore]);
+  }));
+}
+
+async function restoreFlow(snap) {
+  await run(async () => {
+    const pv = await invoke("restore_preview", { path: snap.path, ids: snap.apps });
+    const rows = pv.map((p) => `<label class="item"><input type="checkbox" value="${esc(p.id)}" checked>
+      <span><span class="name">${esc(p.name)}</span><br><span class="note">${p.changed} replaced · ${p.new} added · ${p.same} unchanged${p.damaged ? ` · <b style="color:var(--bad)">${p.damaged} damaged (skipped)</b>` : ""}</span></span></label>`).join("");
+    const ok = await ask("Restore preview", `<p class="note">Nothing has changed yet. Files Burrow replaces are saved to a safety folder first.</p><div class="list" id="pv">${rows}</div>`, "Restore");
+    if (!ok) return;
+    const ids = [...document.querySelectorAll("#pv input:checked")].map((c) => c.value);
+    if (ids.length) await invoke("restore", { path: snap.path, ids });
+  });
+}
+
+loadSystem().catch((e) => log("! " + e));

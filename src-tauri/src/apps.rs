@@ -1,0 +1,261 @@
+//! Apps: find which catalog apps are installed, save them as a profile, and reinstall a profile.
+
+use crate::catalog::{self, App};
+use crate::system::{on_path, SystemInfo};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub installed: bool,
+    /// How it would be installed here: "winget", "pacman", "aur", "apt", "dnf", "zypper", "flatpak" or None
+    pub method: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Profile {
+    pub burrow_profile: u32,
+    pub made_on: String,
+    pub host: String,
+    pub created: String,
+    pub apps: Vec<String>,
+}
+
+fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
+    let mut c = Command::new(cmd);
+    c.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // no console window
+    }
+    c.output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Package names / IDs installed on this PC, per package manager.
+struct Installed {
+    native: HashSet<String>,
+    flatpak: HashSet<String>,
+    winget: HashSet<String>,
+}
+
+fn installed(sys: &SystemInfo) -> Installed {
+    let has = |m: &str| sys.managers.iter().any(|x| x == m);
+    let native = if has("pacman") {
+        lines("pacman", &["-Qq"])
+    } else if has("apt") {
+        lines("dpkg-query", &["-W", "-f", "${Package}\n"])
+    } else if has("dnf") || has("zypper") {
+        lines("rpm", &["-qa", "--qf", "%{NAME}\n"])
+    } else {
+        HashSet::new()
+    };
+    let flatpak = if has("flatpak") { lines("flatpak", &["list", "--app", "--columns=application"]) } else { HashSet::new() };
+    let winget = if has("winget") { winget_installed() } else { HashSet::new() };
+    Installed { native, flatpak, winget }
+}
+
+fn winget_installed() -> HashSet<String> {
+    let tmp = std::env::temp_dir().join(format!("burrow-winget-{}.json", std::process::id()));
+    let _ = lines("winget", &["export", "-o", &tmp.to_string_lossy(), "--accept-source-agreements", "--disable-interactivity"]);
+    let mut out = HashSet::new();
+    if let Ok(text) = std::fs::read_to_string(&tmp) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            for src in v["Sources"].as_array().into_iter().flatten() {
+                for p in src["Packages"].as_array().into_iter().flatten() {
+                    if let Some(id) = p["PackageIdentifier"].as_str() {
+                        out.insert(id.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(tmp);
+    out
+}
+
+/// How an app would be installed on this system (None = not available here).
+pub fn method_for(app: &App, sys: &SystemInfo) -> Option<String> {
+    let has = |m: &str| sys.managers.iter().any(|x| x == m);
+    if sys.os == "windows" {
+        return app.winget.as_ref().filter(|_| has("winget")).map(|_| "winget".into());
+    }
+    for (m, pkg) in [("pacman", &app.pacman), ("apt", &app.apt), ("dnf", &app.dnf), ("zypper", &app.zypper)] {
+        if has(m) && pkg.is_some() {
+            return Some(m.into());
+        }
+    }
+    if has("pacman") && app.aur.is_some() && sys.aur_helper.is_some() {
+        return Some("aur".into());
+    }
+    if has("flatpak") && app.flatpak.is_some() {
+        return Some("flatpak".into());
+    }
+    None
+}
+
+pub fn scan(sys: &SystemInfo) -> Vec<CatalogEntry> {
+    let inst = installed(sys);
+    catalog::apps()
+        .into_iter()
+        .filter(|a| a.winget.is_some() || a.pacman.is_some() || a.aur.is_some() || a.apt.is_some()
+            || a.dnf.is_some() || a.zypper.is_some() || a.flatpak.is_some())
+        .map(|a| {
+            let native = [&a.pacman, &a.aur, &a.apt, &a.dnf, &a.zypper].iter()
+                .any(|p| p.as_ref().is_some_and(|p| inst.native.contains(p)));
+            let is_installed = native
+                || a.flatpak.as_ref().is_some_and(|f| inst.flatpak.contains(f))
+                || a.winget.as_ref().is_some_and(|w| inst.winget.contains(&w.to_lowercase()));
+            CatalogEntry { id: a.id.clone(), name: a.name.clone(), category: a.category.clone(),
+                installed: is_installed, method: method_for(&a, sys), note: a.note.clone() }
+        })
+        .collect()
+}
+
+pub fn save_profile(path: &Path, ids: &[String], sys: &SystemInfo) -> Result<(), String> {
+    let p = Profile { burrow_profile: 1, made_on: sys.name.clone(), host: sys.hostname.clone(),
+        created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(), apps: ids.to_vec() };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&p).unwrap()).map_err(|e| e.to_string())
+}
+
+pub fn load_profile(path: &Path) -> Result<Profile, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let p: Profile = serde_json::from_str(&text).map_err(|e| format!("not a Burrow profile: {e}"))?;
+    // Only IDs from the built-in catalog are ever used - a profile can't add packages or commands.
+    Ok(Profile { apps: p.apps.into_iter().filter(|id| catalog::find(id).is_some()).collect(), ..p })
+}
+
+fn stream(mut cmd: Command, log: &dyn Fn(String)) -> bool {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        log(format!("! couldn't start {:?}", cmd.get_program()));
+        return false;
+    };
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let l = line.trim();
+            if !l.is_empty() && !l.chars().all(|c| "-\\|/ █▒".contains(c)) {
+                log(format!("    {l}"));
+            }
+        }
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+fn shq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Install apps. Linux: distro packages in ONE pkexec call (one password prompt), Flatpaks per user (no
+/// password), AUR packages in a terminal window so the AUR helper can ask for the password there.
+/// Windows: winget, one app at a time.
+pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize {
+    let apps: Vec<(App, String)> = ids.iter().filter_map(|id| catalog::find(id))
+        .filter_map(|a| method_for(&a, sys).map(|m| (a, m))).collect();
+    let mut ok = 0;
+    if sys.os == "windows" {
+        for (a, _) in &apps {
+            log(format!("• {}", a.name));
+            let mut c = Command::new("winget");
+            c.args(["install", "--id", a.winget.as_deref().unwrap(), "--exact", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]);
+            if stream(c, log) { ok += 1; log("    + installed".into()) } else { log("    ! winget reported a problem".into()) }
+        }
+        return ok;
+    }
+    let pick = |m: &str| -> Vec<String> {
+        apps.iter().filter(|(_, mm)| mm == m).filter_map(|(a, _)| match m {
+            "pacman" => a.pacman.clone(), "apt" => a.apt.clone(), "dnf" => a.dnf.clone(),
+            "zypper" => a.zypper.clone(), "aur" => a.aur.clone(), "flatpak" => a.flatpak.clone(), _ => None,
+        }).collect()
+    };
+    for (m, cmd) in [("pacman", "pacman -S --needed --noconfirm"), ("apt", "apt-get install -y"),
+                     ("dnf", "dnf install -y"), ("zypper", "zypper -n install")] {
+        let pkgs = pick(m);
+        if pkgs.is_empty() {
+            continue;
+        }
+        log(format!("• {} package(s) with {m} (your system asks for your password once)", pkgs.len()));
+        let script = format!("{cmd} {}", pkgs.iter().map(|p| shq(p)).collect::<Vec<_>>().join(" "));
+        let mut c = Command::new("pkexec");
+        c.args(["/bin/sh", "-c", &script]);
+        if stream(c, log) { ok += pkgs.len(); log("    + installed".into()) } else { log(format!("    ! {m} reported a problem (or the password prompt was cancelled)")) }
+    }
+    let flats = pick("flatpak");
+    if !flats.is_empty() {
+        log(format!("• {} Flatpak(s) from Flathub (just for you, no password needed)", flats.len()));
+        let mut add = Command::new("flatpak");
+        add.args(["remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"]);
+        stream(add, log);
+        let mut c = Command::new("flatpak");
+        c.args(["install", "--user", "-y", "--noninteractive", "flathub"]).args(&flats);
+        if stream(c, log) { ok += flats.len(); log("    + installed".into()) } else { log("    ! flatpak reported a problem".into()) }
+    }
+    let aur = pick("aur");
+    if !aur.is_empty() {
+        if let Some(helper) = &sys.aur_helper {
+            log(format!("• {} AUR package(s) with {helper} - a terminal window opens; type your password there", aur.len()));
+            let pkgs = aur.iter().map(|p| shq(p)).collect::<Vec<_>>().join(" ");
+            let inner = match helper.as_str() {
+                "shelly" => format!("shelly install aur --no-confirm --needed {pkgs}"),
+                h => format!("{h} -S --needed --noconfirm {pkgs}"),
+            };
+            if run_in_terminal(&format!("{inner}; echo; echo 'Done - you can close this window.'"), log) {
+                ok += aur.len();
+            }
+        }
+    }
+    ok
+}
+
+/// Run a shell command in a visible terminal and wait for it to finish (so sudo can ask for a password).
+fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
+    let done = std::env::temp_dir().join(format!("burrow-term-{}.done", std::process::id()));
+    let _ = std::fs::remove_file(&done);
+    let full = format!("{script}; touch {}", shq(&done.to_string_lossy()));
+    let terms: [(&str, &[&str]); 5] = [("konsole", &["--nofork", "--hold", "-e"]), ("kitty", &["--hold"]),
+        ("alacritty", &["--hold", "-e"]), ("gnome-terminal", &["--wait", "--"]), ("xterm", &["-hold", "-e"])];
+    let Some((t, args)) = terms.iter().find(|(t, _)| on_path(t)) else {
+        log("! no terminal app found to run the AUR step in".into());
+        return false;
+    };
+    let Ok(mut child) = Command::new(t).args(*args).args(["sh", "-c", &full]).env_remove("LD_LIBRARY_PATH").spawn()
+    else {
+        log(format!("! couldn't open {t}"));
+        return false;
+    };
+    // Finished when the script says so, or when the window is closed (these terminals all stay in the
+    // foreground with the options above).
+    loop {
+        if done.exists() {
+            let _ = std::fs::remove_file(&done);
+            return true;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let finished = done.exists();
+            let _ = std::fs::remove_file(&done);
+            if !finished {
+                log("- the terminal was closed before the AUR step finished".into());
+            }
+            return finished;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+}

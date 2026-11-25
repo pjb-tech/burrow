@@ -1,0 +1,184 @@
+//! Burrow - back up your settings and reinstall your apps on Windows and Linux.
+//! This whole app is AI-coded; see README.md.
+
+mod apps;
+mod backup;
+mod catalog;
+mod system;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use tauri::{AppHandle, Emitter};
+
+static SYS: OnceLock<system::SystemInfo> = OnceLock::new();
+
+fn sys() -> &'static system::SystemInfo {
+    SYS.get_or_init(system::detect)
+}
+
+/// Settings that belong to this PC (kept in ~/.config/burrow or %APPDATA%\burrow).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct Settings {
+    backup_folder: Option<String>,
+}
+
+fn settings_file() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("settings.json")
+}
+
+fn load_settings() -> Settings {
+    std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn backup_folder() -> Result<PathBuf, String> {
+    load_settings().backup_folder.map(PathBuf::from).filter(|p| p.is_dir())
+        .ok_or_else(|| "Choose a backup folder first (Backups > Backup folder).".into())
+}
+
+/// Send a line to the log panel in the window.
+fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
+    move |line: String| {
+        let _ = app.emit("log", line);
+    }
+}
+
+#[tauri::command]
+fn system_info() -> system::SystemInfo {
+    sys().clone()
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title("Choose where Burrow keeps its backups").blocking_pick_folder()
+            .and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().to_string())
+    }).await.ok().flatten()
+}
+
+#[tauri::command]
+fn get_settings() -> Settings {
+    load_settings()
+}
+
+#[tauri::command]
+fn set_backup_folder(path: String) -> Result<Settings, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err(format!("{path} isn't a folder"));
+    }
+    let mut s = load_settings();
+    s.backup_folder = Some(path);
+    let f = settings_file();
+    std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&f, serde_json::to_vec_pretty(&s).unwrap()).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
+#[tauri::command]
+async fn backup_candidates() -> Vec<backup::BackupCandidate> {
+    tauri::async_runtime::spawn_blocking(|| backup::candidates(&sys().os)).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::SnapshotInfo, String> {
+    let dest = backup_folder()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        log(format!("=== Backing up {} app(s) ===", ids.len()));
+        backup::create(&dest, &ids, sys(), &log)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn backup_list() -> Result<Vec<backup::SnapshotInfo>, String> {
+    let dest = backup_folder()?;
+    Ok(tauri::async_runtime::spawn_blocking(move || backup::list(&dest, sys())).await.unwrap_or_default())
+}
+
+/// Snapshots must be inside the chosen backup folder.
+fn snapshot_path(path: &str) -> Result<PathBuf, String> {
+    let dest = backup_folder()?.canonicalize().map_err(|e| e.to_string())?;
+    let p = PathBuf::from(path).canonicalize().map_err(|e| e.to_string())?;
+    if !p.starts_with(&dest) {
+        return Err("that snapshot isn't in your backup folder".into());
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+async fn restore_preview(path: String, ids: Vec<String>) -> Result<Vec<backup::AppPreview>, String> {
+    let snap = snapshot_path(&path)?;
+    tauri::async_runtime::spawn_blocking(move || backup::preview(&snap, &ids)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restore(app: AppHandle, path: String, ids: Vec<String>) -> Result<usize, String> {
+    let snap = snapshot_path(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        log(format!("=== Restoring {} app(s) ===", ids.len()));
+        backup::restore(&snap, &ids, &log)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn apps_scan() -> Vec<apps::CatalogEntry> {
+    tauri::async_runtime::spawn_blocking(|| apps::scan(sys())).await.unwrap_or_default()
+}
+
+fn profile_path() -> Result<PathBuf, String> {
+    Ok(backup_folder()?.join("Burrow").join("profiles").join(format!("{}.json", sys().hostname)))
+}
+
+#[tauri::command]
+fn profile_save(ids: Vec<String>) -> Result<String, String> {
+    let p = profile_path()?;
+    apps::save_profile(&p, &ids, sys())?;
+    Ok(p.to_string_lossy().into())
+}
+
+#[derive(Serialize)]
+struct ProfileInfo {
+    path: String,
+    profile: apps::Profile,
+}
+
+#[tauri::command]
+fn profile_list() -> Result<Vec<ProfileInfo>, String> {
+    let dir = backup_folder()?.join("Burrow").join("profiles");
+    let mut out = vec![];
+    for e in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+        if e.path().extension().is_some_and(|x| x == "json") {
+            if let Ok(p) = apps::load_profile(&e.path()) {
+                out.push(ProfileInfo { path: e.path().to_string_lossy().into(), profile: p });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.profile.created.cmp(&a.profile.created));
+    Ok(out)
+}
+
+#[tauri::command]
+async fn apps_install(app: AppHandle, ids: Vec<String>) -> usize {
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        log(format!("=== Installing {} app(s) ===", ids.len()));
+        let n = apps::install(&ids, sys(), &log);
+        log(format!("=== Done: {n} installed ==="));
+        n
+    }).await.unwrap_or(0)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
+            restore_preview, restore, apps_scan, profile_save, profile_list, apps_install
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Burrow");
+}

@@ -1,0 +1,279 @@
+# Burrow's built-in app catalog. It is compiled INTO the app, so nothing outside Burrow can add
+# commands to it. Each app lists its package name per package manager (leave one out if it isn't
+# available there) and, optionally, where its settings live for backups.
+#
+# Path placeholders:
+#   {home}     your home folder
+#   {config}   Linux: ~/.config          Windows: %APPDATA% (Roaming)
+#   {data}     Linux: ~/.local/share     Windows: %LOCALAPPDATA%
+#   {appdata}  Windows: %APPDATA%        (same as {config} there)
+#   {local}    Windows: %LOCALAPPDATA%   (same as {data} there)
+#   {docs}     your Documents folder
+#
+# Package managers: winget, pacman, aur (prebuilt -bin packages only), apt, dnf, zypper, flatpak.
+# On Linux Burrow uses the distro's own package first and Flatpak when the distro has none.
+
+[[app]]
+id = "firefox"
+name = "Firefox"
+category = "Browsers"
+winget = "Mozilla.Firefox"
+pacman = "firefox"
+apt = "firefox"
+dnf = "firefox"
+zypper = "MozillaFirefox"
+flatpak = "org.mozilla.firefox"
+note = "Use Firefox Sync for bookmarks and passwords."
+
+[[app]]
+id = "brave"
+name = "Brave"
+category = "Browsers"
+winget = "Brave.Brave"
+aur = "brave-bin"
+flatpak = "com.brave.Browser"
+note = "Use Brave Sync for bookmarks and passwords."
+
+[[app]]
+id = "chrome"
+name = "Google Chrome"
+category = "Browsers"
+winget = "Google.Chrome"
+aur = "google-chrome"
+flatpak = "com.google.Chrome"
+
+[[app]]
+id = "discord"
+name = "Discord"
+category = "Chat"
+winget = "Discord.Discord"
+pacman = "discord"
+flatpak = "com.discordapp.Discord"
+[app.backup]
+linux = ["{config}/discord/settings.json"]
+windows = ["{appdata}/discord/settings.json"]
+
+[[app]]
+id = "telegram"
+name = "Telegram"
+category = "Chat"
+winget = "Telegram.TelegramDesktop"
+pacman = "telegram-desktop"
+flatpak = "org.telegram.desktop"
+
+[[app]]
+id = "thunderbird"
+name = "Thunderbird"
+category = "Chat"
+winget = "Mozilla.Thunderbird"
+pacman = "thunderbird"
+apt = "thunderbird"
+dnf = "thunderbird"
+zypper = "MozillaThunderbird"
+flatpak = "org.mozilla.Thunderbird"
+
+[[app]]
+id = "steam"
+name = "Steam"
+category = "Gaming"
+winget = "Valve.Steam"
+pacman = "steam"
+apt = "steam-installer"
+flatpak = "com.valvesoftware.Steam"
+
+[[app]]
+id = "heroic"
+name = "Heroic Games Launcher (Epic, GOG, Amazon)"
+category = "Gaming"
+winget = "HeroicGamesLauncher.HeroicGamesLauncher"
+aur = "heroic-games-launcher-bin"
+flatpak = "com.heroicgameslauncher.hgl"
+[app.backup]
+linux = ["{config}/heroic/config.json", "{config}/heroic/GamesConfig"]
+windows = ["{appdata}/heroic/config.json", "{appdata}/heroic/GamesConfig"]
+
+[[app]]
+id = "lutris"
+name = "Lutris"
+category = "Gaming"
+pacman = "lutris"
+apt = "lutris"
+dnf = "lutris"
+flatpak = "net.lutris.Lutris"
+
+[[app]]
+id = "mangohud"
+name = "MangoHud (FPS overlay)"
+category = "Gaming"
+pacman = "mangohud"
+apt = "mangohud"
+dnf = "mangohud"
+zypper = "mangohud"
+[app.backup]
+linux = ["{config}/MangoHud"]
+
+[[app]]
+id = "obs"
+name = "OBS Studio"
+category = "Media"
+winget = "OBSProject.OBSStudio"
+pacman = "obs-studio"
+apt = "obs-studio"
+dnf = "obs-studio"
+zypper = "obs-studio"
+flatpak = "com.obsproject.Studio"
+[app.backup]
+linux = ["{config}/obs-studio"]
+windows = ["{appdata}/obs-studio"]
+exclude = ["logs", "crashes", "profiler_data", "updates", "obs-browser", "plugin_config/obs-browser"]
+
+[[app]]
+id = "vlc"
+name = "VLC"
+category = "Media"
+winget = "VideoLAN.VLC"
+pacman = "vlc"
+apt = "vlc"
+zypper = "vlc"
+flatpak = "org.videolan.VLC"
+[app.backup]
+linux = ["{config}/vlc"]
+windows = ["{appdata}/vlc"]
+
+[[app]]
+id = "spotify"
+name = "Spotify"
+category = "Media"
+winget = "Spotify.Spotify"
+aur = "spotify"
+flatpak = "com.spotify.Client"
+
+[[app]]
+id = "gimp"
+name = "GIMP"
+category = "Media"
+winget = "GIMP.GIMP.3"
+pacman = "gimp"
+apt = "gimp"
+dnf = "gimp"
+zypper = "gimp"
+flatpak = "org.gimp.GIMP"
+
+[[app]]
+id = "libreoffice"
+name = "LibreOffice"
+category = "Office"
+winget = "TheDocumentFoundation.LibreOffice"
+pacman = "libreoffice-fresh"
+apt = "libreoffice"
+dnf = "libreoffice"
+zypper = "libreoffice"
+flatpak = "org.libreoffice.LibreOffice"
+[app.backup]
+linux = ["{config}/libreoffice/4/user/registrymodifications.xcu"]
+windows = ["{appdata}/LibreOffice/4/user/registrymodifications.xcu"]
+
+[[app]]
+id = "keepassxc"
+name = "KeePassXC"
+category = "Office"
+winget = "KeePassXCTeam.KeePassXC"
+pacman = "keepassxc"
+apt = "keepassxc"
+dnf = "keepassxc"
+zypper = "keepassxc"
+flatpak = "org.keepassxc.KeePassXC"
+note = "Only the app's settings are backed up - keep your password database (.kdbx) somewhere safe yourself."
+[app.backup]
+linux = ["{config}/keepassxc/keepassxc.ini"]
+windows = ["{appdata}/KeePassXC/keepassxc.ini"]
+
+[[app]]
+id = "vscode"
+name = "Visual Studio Code"
+category = "Development"
+winget = "Microsoft.VisualStudioCode"
+aur = "visual-studio-code-bin"
+flatpak = "com.visualstudio.code"
+[app.backup]
+linux = ["{config}/Code/User/settings.json", "{config}/Code/User/keybindings.json", "{config}/Code/User/snippets"]
+windows = ["{appdata}/Code/User/settings.json", "{appdata}/Code/User/keybindings.json", "{appdata}/Code/User/snippets"]
+
+[[app]]
+id = "git"
+name = "Git"
+category = "Development"
+winget = "Git.Git"
+pacman = "git"
+apt = "git"
+dnf = "git"
+zypper = "git"
+[app.backup]
+linux = ["{home}/.gitconfig"]
+windows = ["{home}/.gitconfig"]
+
+[[app]]
+id = "python"
+name = "Python"
+category = "Development"
+winget = "Python.Python.3.13"
+pacman = "python"
+apt = "python3"
+dnf = "python3"
+zypper = "python3"
+
+[[app]]
+id = "windows-terminal"
+name = "Windows Terminal"
+category = "Development"
+winget = "Microsoft.WindowsTerminal"
+[app.backup]
+windows = ["{local}/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"]
+
+[[app]]
+id = "kitty"
+name = "kitty (terminal)"
+category = "Development"
+pacman = "kitty"
+apt = "kitty"
+dnf = "kitty"
+zypper = "kitty"
+[app.backup]
+linux = ["{config}/kitty"]
+
+[[app]]
+id = "shell"
+name = "Shell settings (bash, zsh, fish)"
+category = "Development"
+[app.backup]
+linux = ["{home}/.bashrc", "{home}/.zshrc", "{config}/fish/config.fish", "{config}/fish/functions"]
+
+[[app]]
+id = "fastfetch"
+name = "fastfetch"
+category = "Development"
+winget = "Fastfetch-cli.Fastfetch"
+pacman = "fastfetch"
+apt = "fastfetch"
+dnf = "fastfetch"
+zypper = "fastfetch"
+[app.backup]
+linux = ["{config}/fastfetch"]
+windows = ["{home}/.config/fastfetch"]
+
+[[app]]
+id = "7zip"
+name = "7-Zip"
+category = "Utilities"
+winget = "7zip.7zip"
+pacman = "7zip"
+apt = "7zip"
+dnf = "7zip"
+zypper = "7zip"
+
+[[app]]
+id = "rustdesk"
+name = "RustDesk (remote desktop)"
+category = "Utilities"
+aur = "rustdesk-bin"
+flatpak = "com.rustdesk.RustDesk"

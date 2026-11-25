@@ -1,0 +1,83 @@
+# Builds Burrow for Linux (AppImage) and Windows (installer) and publishes a GitHub Release
+# when a version tag (v*) is pushed, or by hand from the Actions tab.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            artifact: linux
+            files: src-tauri/target/release/bundle/appimage/*.AppImage
+          - os: windows-latest
+            artifact: windows
+            files: src-tauri/target/release/bundle/nsis/*-setup.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Rust toolchain + Tauri CLI
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install tauri-cli --version "^2" --locked
+      - name: Test
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Build
+        shell: bash
+        run: cargo tauri build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - name: Checksums
+        run: sha256sum *.AppImage *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Burrow ${{ github.event.inputs.tag || github.ref_name }}
+          prerelease: true
+          files: |
+            *.AppImage
+            *.exe
+            SHA256SUMS.txt
+          body: |
+            > **Fully AI-coded app.** Every line of Burrow was written by an AI assistant. Keep your own copies of anything you can't lose.
+
+            - **Windows:** run the `-setup.exe` installer (Windows may warn about an unknown publisher: More info → Run anyway).
+            - **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.
+
+            `SHA256SUMS.txt` lets you check the downloads weren't changed.

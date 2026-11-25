@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the Burrow window may do: only its own built-in commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

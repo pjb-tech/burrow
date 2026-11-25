@@ -1,0 +1,378 @@
+//! Backups: dated snapshots of app settings, each file recorded with its SHA-256.
+//!
+//! Layout inside the chosen backup folder:
+//!   Burrow/<host> (<os>)/<YYYY-MM-DD_HH-MM-SS>/manifest.json
+//!   Burrow/<host> (<os>)/<YYYY-MM-DD_HH-MM-SS>/<app id>/<entry #>/<files...>
+//!   Burrow/<host> (<os>)/safety/<time>/...   what a restore replaced
+
+use crate::catalog::{self, App};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct EntryRecord {
+    /// The catalog template this entry came from, e.g. "{config}/obs-studio"
+    pub template: String,
+    /// "file" or "dir"
+    pub kind: String,
+    /// relative path (as stored, "/"-separated, "." for a single file) -> sha256
+    pub files: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Manifest {
+    pub burrow_manifest: u32,
+    pub host: String,
+    pub os: String,
+    pub system: String,
+    pub created: String,
+    pub apps: BTreeMap<String, Vec<EntryRecord>>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SnapshotInfo {
+    pub path: String,
+    pub created: String,
+    pub host: String,
+    pub os: String,
+    pub system: String,
+    pub apps: Vec<String>,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BackupCandidate {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub found: bool,
+    pub paths: Vec<String>,
+    pub note: Option<String>,
+}
+
+// NTFS/exFAT can't hold some characters Linux allows; store them as %XX and turn them back on restore.
+const BAD: &str = "<>:\"\\|?*%";
+
+fn enc(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| if BAD.contains(c) || (c as u32) < 32 { format!("%{:02X}", c as u32) } else { c.to_string() })
+        .collect();
+    if out.ends_with('.') || out.ends_with(' ') {
+        let last = out.pop().unwrap();
+        out.push_str(&format!("%{:02X}", last as u32));
+    }
+    out
+}
+
+fn dec(name: &str) -> String {
+    // Only undo what enc() does - never produce '/' or '\' (path tricks) from a stored name.
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        if c == '%' && rest.len() >= 3 && rest.is_char_boundary(3) {
+            if let Ok(v) = u8::from_str_radix(&rest[1..3], 16) {
+                let d = v as char;
+                if (BAD.contains(d) || v < 32 || d == '.' || d == ' ') && d != '/' && d != '\\' {
+                    out.push(d);
+                    rest = &rest[3..];
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    if out == "." || out == ".." { name.to_string() } else { out }
+}
+
+/// A relative path from a manifest must stay inside its folder.
+fn safe_rel(rel: &str) -> bool {
+    if rel == "." {
+        return true;
+    }
+    let p = Path::new(rel);
+    !rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn sha256_file(p: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(p)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn excluded(rel: &Path, excludes: &[String]) -> bool {
+    rel.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        excludes.iter().any(|e| {
+            if let Some(prefix) = e.strip_suffix('*') { s.starts_with(prefix) } else { s == e.as_str() }
+        })
+    }) || excludes.iter().any(|e| e.contains('/') && rel.to_string_lossy().replace('\\', "/").starts_with(e.as_str()))
+}
+
+fn host_dir(dest: &Path, sys: &crate::system::SystemInfo) -> PathBuf {
+    dest.join("Burrow").join(enc(&format!("{} ({})", sys.hostname, sys.os)))
+}
+
+pub fn candidates(os: &str) -> Vec<BackupCandidate> {
+    catalog::apps()
+        .into_iter()
+        .filter(|a| !a.backup_templates(os).is_empty())
+        .map(|a| {
+            let paths: Vec<String> = a.backup_templates(os).iter()
+                .filter_map(|t| catalog::expand(t)).map(|p| p.to_string_lossy().to_string()).collect();
+            let found = paths.iter().any(|p| Path::new(p).exists());
+            BackupCandidate { id: a.id.clone(), name: a.name.clone(), category: a.category.clone(), found, paths, note: a.note.clone() }
+        })
+        .collect()
+}
+
+/// Make a snapshot of the given apps. `log` gets one line per step.
+pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, log: &dyn Fn(String))
+    -> Result<SnapshotInfo, String> {
+    let created = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let snap = host_dir(dest, sys).join(&created);
+    fs::create_dir_all(&snap).map_err(|e| format!("can't create {}: {e}", snap.display()))?;
+    let mut manifest = Manifest {
+        burrow_manifest: 1, host: sys.hostname.clone(), os: sys.os.clone(), system: sys.name.clone(),
+        created: created.clone(), apps: BTreeMap::new(),
+    };
+    let (mut files, mut bytes) = (0usize, 0u64);
+    for id in ids {
+        let Some(app) = catalog::find(id) else { continue };
+        log(format!("• {}", app.name));
+        let mut records = vec![];
+        for (i, tmpl) in app.backup_templates(&sys.os).iter().enumerate() {
+            let Some(src) = catalog::expand(tmpl) else { continue };
+            if !src.exists() {
+                log(format!("    - {}: not on this PC", src.display()));
+                continue;
+            }
+            let out = snap.join(enc(&app.id)).join(i.to_string());
+            let mut rec = EntryRecord { template: tmpl.clone(), kind: if src.is_file() { "file" } else { "dir" }.into(), files: BTreeMap::new() };
+            if src.is_file() {
+                fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                let target = out.join(enc(&src.file_name().unwrap_or_default().to_string_lossy()));
+                copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
+            } else {
+                for entry in walkdir::WalkDir::new(&src).follow_links(false).into_iter().filter_map(Result::ok) {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let rel = entry.path().strip_prefix(&src).unwrap_or(entry.path());
+                    if excluded(rel, &app.excludes()) {
+                        continue;
+                    }
+                    let stored: Vec<String> = rel.components().map(|c| enc(&c.as_os_str().to_string_lossy())).collect();
+                    let target = out.join(stored.join("/"));
+                    if let Some(parent) = target.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    copy_file(entry.path(), &target, &mut rec, &stored.join("/"), &mut files, &mut bytes, log);
+                }
+            }
+            log(format!("    + {} ({} file(s))", src.display(), rec.files.len()));
+            records.push(rec);
+        }
+        if !records.is_empty() {
+            manifest.apps.insert(app.id.clone(), records);
+        }
+    }
+    if manifest.apps.is_empty() {
+        let _ = fs::remove_dir_all(&snap);
+        return Err("nothing to back up - none of the selected apps have settings on this PC".into());
+    }
+    fs::write(snap.join("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap())
+        .map_err(|e| format!("can't write manifest: {e}"))?;
+    log(format!("Saved snapshot {created}: {files} file(s), {}", human(bytes)));
+    Ok(SnapshotInfo { path: snap.to_string_lossy().into(), created, host: manifest.host, os: manifest.os,
+        system: manifest.system, apps: manifest.apps.keys().cloned().collect(), files, bytes })
+}
+
+fn copy_file(src: &Path, target: &Path, rec: &mut EntryRecord, rel: &str, files: &mut usize, bytes: &mut u64,
+             log: &dyn Fn(String)) {
+    match fs::copy(src, target) {
+        Ok(n) => {
+            if let Ok(h) = sha256_file(target) {
+                rec.files.insert(rel.to_string(), h);
+                *files += 1;
+                *bytes += n;
+            }
+        }
+        Err(e) => log(format!("    ! couldn't copy {}: {e}", src.display())),
+    }
+}
+
+pub fn human(n: u64) -> String {
+    let f = n as f64;
+    if f < 1024.0 { format!("{n} B") } else if f < 1048576.0 { format!("{:.1} KB", f / 1024.0) }
+    else if f < 1073741824.0 { format!("{:.1} MB", f / 1048576.0) } else { format!("{:.2} GB", f / 1073741824.0) }
+}
+
+pub fn list(dest: &Path, sys: &crate::system::SystemInfo) -> Vec<SnapshotInfo> {
+    let mut out = vec![];
+    let root = dest.join("Burrow");
+    let Ok(hosts) = fs::read_dir(&root) else { return out };
+    for h in hosts.filter_map(Result::ok) {
+        let Ok(snaps) = fs::read_dir(h.path()) else { continue };
+        for s in snaps.filter_map(Result::ok) {
+            let Ok(text) = fs::read_to_string(s.path().join("manifest.json")) else { continue };
+            let Ok(m) = serde_json::from_str::<Manifest>(&text) else { continue };
+            if m.os != sys.os {
+                continue; // settings paths differ between OSes; same-OS snapshots only for now
+            }
+            let files = m.apps.values().flatten().map(|r| r.files.len()).sum();
+            let bytes = walkdir::WalkDir::new(s.path()).into_iter().filter_map(Result::ok)
+                .filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
+            out.push(SnapshotInfo { path: s.path().to_string_lossy().into(), created: m.created, host: m.host,
+                os: m.os, system: m.system, apps: m.apps.keys().cloned().collect(), files, bytes });
+        }
+    }
+    out.sort_by(|a, b| b.created.cmp(&a.created));
+    out
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct AppPreview {
+    pub id: String,
+    pub name: String,
+    pub new: usize,
+    pub changed: usize,
+    pub same: usize,
+    pub damaged: usize,
+    pub targets: Vec<String>,
+}
+
+fn read_manifest(snap: &Path) -> Result<Manifest, String> {
+    let text = fs::read_to_string(snap.join("manifest.json")).map_err(|e| format!("no manifest: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("bad manifest: {e}"))
+}
+
+/// The stored file for a manifest entry + where it goes on this PC.
+fn locate(snap: &Path, app: &App, idx: usize, rec: &EntryRecord, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    if !safe_rel(rel) {
+        return None;
+    }
+    let dst_root = catalog::expand(&rec.template)?;
+    let stored_root = snap.join(enc(&app.id)).join(idx.to_string());
+    if rec.kind == "file" {
+        let name = dst_root.file_name()?.to_string_lossy().to_string();
+        return Some((stored_root.join(enc(&name)), dst_root));
+    }
+    let decoded: PathBuf = rel.split('/').map(dec).collect();
+    Some((stored_root.join(rel), dst_root.join(decoded)))
+}
+
+pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
+    let m = read_manifest(snap)?;
+    let mut out = vec![];
+    for (id, recs) in &m.apps {
+        if !ids.contains(id) {
+            continue;
+        }
+        let Some(app) = catalog::find(id) else { continue };
+        let mut p = AppPreview { id: id.clone(), name: app.name.clone(), ..Default::default() };
+        for (idx, rec) in recs.iter().enumerate() {
+            if let Some(t) = catalog::expand(&rec.template) {
+                p.targets.push(t.to_string_lossy().into());
+            }
+            for (rel, want) in &rec.files {
+                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel) else { p.damaged += 1; continue };
+                match sha256_file(&stored) {
+                    Ok(h) if &h == want => {}
+                    _ => { p.damaged += 1; continue }
+                }
+                match sha256_file(&dst) {
+                    Ok(h) if &h == want => p.same += 1,
+                    Ok(_) => p.changed += 1,
+                    Err(_) => p.new += 1,
+                }
+            }
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// Restore apps from a snapshot. What's on the PC now is copied to safety/ first; damaged files are skipped.
+pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usize, String> {
+    let m = read_manifest(snap)?;
+    let safety = snap.parent().ok_or("bad snapshot path")?.join("safety")
+        .join(chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string());
+    let mut restored = 0;
+    for (id, recs) in &m.apps {
+        if !ids.contains(id) {
+            continue;
+        }
+        let Some(app) = catalog::find(id) else { continue };
+        log(format!("• {}", app.name));
+        for (idx, rec) in recs.iter().enumerate() {
+            for (rel, want) in &rec.files {
+                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel) else {
+                    log(format!("    ! unsafe path in the backup, skipped: {rel}"));
+                    continue;
+                };
+                if sha256_file(&stored).ok().as_deref() != Some(want.as_str()) {
+                    log(format!("    ! {} is damaged or was changed after the backup - skipped", dst.display()));
+                    continue;
+                }
+                if sha256_file(&dst).ok().as_deref() == Some(want.as_str()) {
+                    continue; // already the same
+                }
+                if dst.exists() {
+                    let keep = safety.join(enc(&app.id)).join(idx.to_string()).join(if rec.kind == "file" { "file".to_string() } else { rel.clone() });
+                    if let Some(parent) = keep.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::copy(&dst, &keep);
+                }
+                if let Some(parent) = dst.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                match fs::copy(&stored, &dst) {
+                    Ok(_) => restored += 1,
+                    Err(e) => log(format!("    ! {}: {e}", dst.display())),
+                }
+            }
+        }
+        log(format!("    + done"));
+    }
+    log(format!("Restored {restored} file(s). Replaced files were saved to {}", safety.display()));
+    Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for n in ["normal.txt", "a:b", "100%", "trail.", "x?y*z", "café ☕:x"] {
+            assert_eq!(dec(&enc(n)), n);
+        }
+        assert_eq!(dec("%2F"), "%2F"); // never turns into a path separator
+        assert_eq!(dec("%2E%2E"), "%2E%2E"); // never ".."
+    }
+
+    #[test]
+    fn rel_paths_stay_inside() {
+        assert!(safe_rel("a/b.txt"));
+        assert!(safe_rel("."));
+        assert!(!safe_rel("../x"));
+        assert!(!safe_rel("/etc/passwd"));
+        assert!(!safe_rel(""));
+    }
+}

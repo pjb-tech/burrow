@@ -1,0 +1,49 @@
+> [!WARNING]
+> **This app is fully AI-coded.** Every line of Burrow was written by an AI assistant (Claude), directed and
+> tested by a human. Read the code before trusting it with important data, keep your own copies of anything
+> you can't lose, and report problems in the Issues tab.
+
+# Burrow
+
+Burrow backs up your settings and reinstalls your apps, so a new PC, or a fresh Windows or Linux install,
+feels like yours again in minutes.
+
+- **Backups**: Burrow detects the apps on your PC and backs up their settings as dated snapshots. Restoring
+  shows a preview first and keeps a safety copy of what it replaces.
+- **Apps**: scan the apps on this PC into a profile, then reinstall the same apps from that profile on
+  another PC, even across operating systems. It uses winget on Windows, and pacman/AUR, dnf, apt, zypper or
+  Flatpak on Linux.
+
+Status: **early development**, not ready for everyday use yet.
+
+## Supported systems
+
+| OS | Installs apps with |
+|---|---|
+| Windows 10/11 | winget |
+| Arch-based (Arch, CachyOS, EndeavourOS, Manjaro) | pacman, AUR (prebuilt packages), Flatpak |
+| Fedora | dnf, Flatpak |
+| Debian / Ubuntu / Mint / Pop!_OS | apt, Flatpak |
+| openSUSE | zypper, Flatpak |
+
+## Safety design
+
+- Burrow never runs as root or administrator. Steps that need it ask through the system's own prompt
+  (polkit on Linux, UAC on Windows), and Burrow never sees your password.
+- What Burrow can install and run is defined inside the app. Nothing in a backup folder can make it run
+  commands.
+- Every backed-up file is recorded with its SHA-256, so a changed or damaged backup is detected before it's
+  restored.
+
+## Building from source
+
+Requirements: Rust 1.80+ and the Tauri CLI (`cargo install tauri-cli` or your distro's `cargo-tauri`
+package). On Linux you also need WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-dev` on
+Debian/Ubuntu, `webkit2gtk4.1-devel` on Fedora).
+
+```bash
+cargo tauri dev      # run it
+cargo tauri build    # build an installer / AppImage
+```
+
+The interface is plain HTML, CSS and JavaScript in `ui/`; there is no Node.js build step.
