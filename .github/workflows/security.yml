@@ -55,3 +55,22 @@ jobs:
           grep " gitleaks_${V}_linux_x64.tar.gz$" sums.txt | sed 's/ .*//; s/$/  gl.tgz/' | sha256sum -c -
           tar xzf gl.tgz gitleaks
           ./gitleaks git --redact --exit-code 1 .
+
+  windows-check:
+    # Windows-only code (registry tweaks, display/console helpers) only compiles here.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: Lints on Windows (clippy, warnings are errors)
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
