@@ -6,6 +6,7 @@ authors = ["Burrow contributors (AI-coded)"]
 edition = "2021"
 rust-version = "1.80"
 publish = false
+license = "GPL-3.0-or-later"
 
 [lib]
 name = "burrow_lib"

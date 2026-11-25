@@ -47,3 +47,9 @@ cargo tauri build    # build an installer / AppImage
 ```
 
 The interface is plain HTML, CSS and JavaScript in `ui/`; there is no Node.js build step.
+
+## License
+
+Burrow is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE)
+(GPL-3.0-or-later). You may use, change and share it; if you share a changed version, it must stay under
+the same license, with its source code available.
