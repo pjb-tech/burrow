@@ -206,8 +206,9 @@ mod tests {
         let o = obscure("correct horse battery staple");
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(o).unwrap();
         let (iv, ct) = raw.split_at(16);
+        let iv: [u8; 16] = iv.try_into().unwrap();
         let mut buf = ct.to_vec();
-        Ctr::new(&RCLONE_KEY.into(), iv.into()).apply_keystream(&mut buf);
+        Ctr::new(&RCLONE_KEY.into(), &iv.into()).apply_keystream(&mut buf);
         assert_eq!(buf, b"correct horse battery staple");
     }
 }
