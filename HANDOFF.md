@@ -5,9 +5,9 @@ Project: `~/Projects/burrow`, private repo https://github.com/pjb-tech/burrow, G
 app catalog in `catalog/apps.toml` (compiled into the binary).
 
 ## Released
-- **v0.1.1** (initial release, pre-release; at pause the build was: in_progress , run 45563480451 - check `gh run view 45563480451`): Linux AppImage, Windows NSIS installer and portable EXE, SHA256SUMS.txt.
-  - The release workflow runs the Security workflow first (cargo audit, cargo deny, clippy -D warnings, tests, gitleaks).
-- v0.1.0 was tagged before most features landed; v0.1.1 supersedes it.
+- **v0.2.0** (pre-release): game saves. AppImage, Windows installer, portable EXE, SHA256SUMS.txt. Built in ~14 min.
+- v0.1.1: first full release (the installer was attached by hand; the workflow is fixed since).
+- Not released yet (on main): OS images page, Quick tweaks page, Windows lint job in the Security workflow.
 
 ## Features
 - Home: system detection (OS, distro + brand color, desktop, package managers, AUR helper).
@@ -20,6 +20,10 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 - Syncthing: install + open, with a short guide.
 - Game saves (v0.2.0): Ludusavi manifest (MIT, PCGamingWiki data) downloaded weekly to ~/.local/share/burrow; native, Proton and
   install-folder saves across all Steam libraries; files grouped into their folder; live tests: `cargo test --release -- --ignored`.
+- OS images: newest Fedora KDE, Nobara KDE, CachyOS, Arch, Bazzite, Pop!_OS, SHA-256 verified (both shown), progress + cancel;
+  Windows 11 opens Microsoft's page. Live tests: `cargo test --release -- --ignored`.
+- Quick tweaks: 8 Windows (registry, HKLM via one UAC prompt) + 5 KDE tweaks, exact Undo (tweaks.json). KDE round trip tested
+  against a temp config; Windows tweaks not yet tried in the VM.
 - Log file: `~/.local/share/burrow/logs/` (`%LOCALAPPDATA%\burrow\logs` on Windows).
 
 ## Tested
@@ -30,7 +34,8 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Next
 1. User tests online backups in the CachyOS VM (launch Burrow from Dolphin so pkexec/terminals work).
 2. Test the Windows build in the Windows 11 VM (`/mnt/games/VMs/windows-11.conf`).
-3. Extras the user chose (11/25): OS images, quick tweaks, dual-boot sharing (port from Foxhole). Game saves are done (v0.2.0).
+3. Last extra the user chose: dual-boot sharing (shared monitor layout incl. capture-card mirror + wallpaper; port from Foxhole's
+   setup engine). Game saves, OS images and quick tweaks are done.
 5. More distro-specific app lists.
 
 ## Build notes
