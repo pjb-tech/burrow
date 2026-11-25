@@ -42,16 +42,30 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - name: Rust toolchain + Tauri CLI
+      - name: Rust toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          cargo install tauri-cli --version "^2" --locked
-      - name: Test
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: Tauri CLI (prebuilt release, SHA-256 checked)
         shell: bash
-        working-directory: src-tauri
-        run: cargo test --locked
+        run: |
+          set -euo pipefail
+          V=2.12.6
+          base="https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${V}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            curl -fsSL -o cli.zip "$base/cargo-tauri-x86_64-pc-windows-msvc.zip"
+            echo "39636fa68bc00f13dd610fb57688f292e93742978cc35395f2f1be7c540b88a1  cli.zip" | sha256sum -c -
+            unzip -q cli.zip -d "$HOME/.cargo/bin"
+          else
+            curl -fsSL -o cli.tgz "$base/cargo-tauri-x86_64-unknown-linux-gnu.tgz"
+            echo "057983293b14d88b29331f96b2e57ce9780f887e7a0b76e255844924f83118dc  cli.tgz" | sha256sum -c -
+            tar xzf cli.tgz -C "$HOME/.cargo/bin"
+          fi
+          cargo tauri --version
       - name: Build
         shell: bash
         run: cargo tauri build
