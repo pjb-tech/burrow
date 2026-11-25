@@ -143,7 +143,7 @@ pub fn candidates(os: &str) -> Vec<BackupCandidate> {
 /// Make a snapshot of the given apps. `log` gets one line per step.
 pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, log: &dyn Fn(String))
     -> Result<SnapshotInfo, String> {
-    let created = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let created = crate::now("%Y-%m-%d_%H-%M-%S");
     let snap = host_dir(dest, sys).join(&created);
     fs::create_dir_all(&snap).map_err(|e| format!("can't create {}: {e}", snap.display()))?;
     let mut manifest = Manifest {
@@ -311,7 +311,7 @@ pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
 pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usize, String> {
     let m = read_manifest(snap)?;
     let safety = snap.parent().ok_or("bad snapshot path")?.join("safety")
-        .join(chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string());
+        .join(crate::now("%Y-%m-%d_%H-%M-%S"));
     let mut restored = 0;
     for (id, recs) in &m.apps {
         if !ids.contains(id) {
@@ -348,7 +348,7 @@ pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usiz
                 }
             }
         }
-        log(format!("    + done"));
+        log("    + done".to_string());
     }
     log(format!("Restored {restored} file(s). Replaced files were saved to {}", safety.display()));
     Ok(restored)

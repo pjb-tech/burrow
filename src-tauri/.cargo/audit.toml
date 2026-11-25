@@ -1,0 +1,14 @@
+# cargo audit settings. Any NEW advisory fails the build; the ones below are reviewed exceptions that
+# come from Tauri's Linux (GTK3) stack and can't be changed from Burrow. Re-check them on every release.
+[advisories]
+ignore = [
+  # proc-macro-error is unmaintained - compile-time only (via gtk3-macros); not in the finished app.
+  "RUSTSEC-2024-0370",
+  # glib 0.18 VariantStrIter unsoundness - Burrow never uses VariantStrIter; fixed in glib 0.20, which
+  # needs Tauri/wry to move off GTK3 bindings.
+  "RUSTSEC-2024-0429",
+  # chrono unmaintained - only listed in Cargo.lock as an optional feature of serde_with (via
+  # tauri-utils) that is NOT enabled; `cargo tree -i chrono --target all` shows it isn't compiled.
+  # Burrow itself uses jiff for dates.
+  "RUSTSEC-2026-0543",
+]

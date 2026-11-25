@@ -286,3 +286,23 @@ name = "RustDesk (remote desktop)"
 category = "Utilities"
 aur = "rustdesk-bin"
 flatpak = "com.rustdesk.RustDesk"
+
+[[app]]
+id = "rclone"
+name = "rclone (used by Burrow for online backups)"
+category = "Utilities"
+winget = "Rclone.Rclone"
+pacman = "rclone"
+apt = "rclone"
+dnf = "rclone"
+zypper = "rclone"
+
+[[app]]
+id = "syncthing"
+name = "Syncthing (sync folders between your own PCs)"
+category = "Utilities"
+winget = "Syncthing.Syncthing"
+pacman = "syncthing"
+apt = "syncthing"
+dnf = "syncthing"
+zypper = "syncthing"

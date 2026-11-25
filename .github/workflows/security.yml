@@ -1,0 +1,52 @@
+# Security checks on every push, pull request and weekly: known CVEs in dependencies (RustSec),
+# license/source policy, lints, and committed secrets. Release builds run the same checks first.
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+      - name: Rust toolchain + audit tools
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          cargo install cargo-audit cargo-deny --locked
+      - name: Known vulnerabilities (cargo audit, RustSec)
+        working-directory: src-tauri
+        run: cargo audit --deny warnings
+      - name: Advisories, licenses, sources (cargo deny)
+        working-directory: src-tauri
+        run: cargo deny check
+      - name: Lints (clippy, warnings are errors)
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Secret scan (gitleaks)
+        run: |
+          set -euo pipefail
+          V=8.30.1
+          curl -fsSL -o gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
+          curl -fsSL -o sums.txt "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_checksums.txt"
+          grep " gitleaks_${V}_linux_x64.tar.gz$" sums.txt | sed 's/ .*//; s/$/  gl.tgz/' | sha256sum -c -
+          tar xzf gl.tgz gitleaks
+          ./gitleaks git --redact --exit-code 1 .

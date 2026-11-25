@@ -155,6 +155,7 @@ async function loadBackups() {
       <span><span class="name">${esc(c.name)}</span>${c.note ? `<br><span class="note">${esc(c.note)}</span>` : ""}</span>
       <span class="meta">${c.found ? `<span class="chip ok">FOUND</span>` : `<span class="chip off">NOT ON THIS PC</span>`}</span></label>`).join("");
   if (s.backup_folder) loadSnapshots();
+  loadCloud();
 }
 
 $("#dest-pick").addEventListener("click", () => run(async () => {
@@ -197,5 +198,63 @@ async function restoreFlow(snap) {
     if (ids.length) await invoke("restore", { path: snap.path, ids });
   });
 }
+
+// ---------- online backups
+let CLOUD = null;
+async function loadCloud() {
+  CLOUD = await invoke("cloud_status");
+  const el = $("#cloud-list");
+  if (!CLOUD.rclone) {
+    el.innerHTML = `<div class="item"><span><span class="name">rclone isn't installed</span><br>
+      <span class="note">Burrow uses rclone for online backups.</span></span>
+      <span class="meta"><button id="rclone-install">Install rclone</button></span></div>`;
+    $("#rclone-install").onclick = () => run(async () => { await invoke("apps_install", { ids: ["rclone"] }); await loadCloud(); });
+    return;
+  }
+  el.innerHTML = CLOUD.destinations.length ? CLOUD.destinations.map((d, i) => `<div class="item">
+      <span><span class="name">${esc(d.provider)}</span> ${d.encrypted ? `<span class="chip ok">ENCRYPTED</span>` : `<span class="chip warn">NOT ENCRYPTED</span>`}
+      <br><label class="note"><input type="checkbox" data-auto="${i}" ${d.auto ? "checked" : ""} style="width:auto;height:auto;appearance:auto">
+      upload new backups automatically</label></span>
+      <span class="meta"><button data-up="${i}">Upload now</button> <button data-down="${i}">Download</button>
+      <button data-rm="${i}">Remove</button></span></div>`).join("")
+    : `<div class="dim pad">No online backups yet.</div>`;
+  const D = CLOUD.destinations;
+  el.querySelectorAll("[data-up]").forEach((b) => b.onclick = () => run(() => invoke("cloud_transfer", { remote: D[+b.dataset.up].remote, up: true })));
+  el.querySelectorAll("[data-down]").forEach((b) => b.onclick = () => run(async () => {
+    await invoke("cloud_transfer", { remote: D[+b.dataset.down].remote, up: false }); await loadSnapshots(); }));
+  el.querySelectorAll("[data-auto]").forEach((c) => c.onchange = () => invoke("cloud_set_auto", { remote: D[+c.dataset.auto].remote, auto: c.checked }));
+  el.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => run(async () => {
+    const d = D[+b.dataset.rm];
+    if (!(await ask(`Remove ${d.provider}?`, `<p>Burrow forgets this online backup and its sign-in. <b>Nothing is deleted from ${esc(d.provider)}</b>.</p>`, "Remove"))) return;
+    await invoke("cloud_remove", { remote: d.remote }); await loadCloud(); }));
+}
+
+$("#cloud-add").addEventListener("click", () => run(async () => {
+  if (!CLOUD?.rclone) return log("- install rclone first (button above)");
+  const opts = CLOUD.providers.map((p, i) => `<label class="item"><input type="radio" name="prov" value="${i}" ${i ? "" : "checked"}>
+    <span><span class="name">${esc(p.name)}</span><br><span class="note">${esc(p.hint)}</span></span></label>`).join("");
+  const html = `<div class="list" style="max-height:300px;overflow:auto">${opts}</div>
+    <h3 style="margin-top:16px">Encryption</h3>
+    <label class="note"><input type="checkbox" id="enc" checked style="appearance:auto"> Encrypt backups before they leave this PC (recommended)</label>
+    <div id="encbox"><p class="note">Choose a passphrase (8+ characters). <b>Write it down</b> - without it, the online copy can't be opened, by you or anyone else. Use the same passphrase on your other PCs.</p>
+    <input type="password" id="pw1" placeholder="Passphrase" style="width:100%;margin-bottom:6px" class="pw">
+    <input type="password" id="pw2" placeholder="Passphrase again" style="width:100%" class="pw"></div>`;
+  if (!(await ask("Add online backup", html, "Continue"))) return;
+  const prov = CLOUD.providers[+document.querySelector("input[name=prov]:checked").value];
+  let passphrase = null;
+  if ($("#enc").checked) {
+    const a = $("#pw1").value, b = $("#pw2").value;
+    if (a.length < 8) return log("! the passphrase needs at least 8 characters");
+    if (a !== b) return log("! the two passphrases don't match");
+    passphrase = a;
+  }
+  $("#pw1").value = $("#pw2").value = "";
+  await invoke("cloud_add", { provider: prov.id, passphrase });
+  await loadCloud();
+}));
+
+// ---------- Syncthing
+$("#st-install").addEventListener("click", () => run(() => invoke("apps_install", { ids: ["syncthing"] })));
+$("#st-open").addEventListener("click", () => run(() => invoke("syncthing_open")));
 
 loadSystem().catch((e) => log("! " + e));

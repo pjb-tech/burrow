@@ -128,7 +128,7 @@ pub fn scan(sys: &SystemInfo) -> Vec<CatalogEntry> {
 
 pub fn save_profile(path: &Path, ids: &[String], sys: &SystemInfo) -> Result<(), String> {
     let p = Profile { burrow_profile: 1, made_on: sys.name.clone(), host: sys.hostname.clone(),
-        created: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(), apps: ids.to_vec() };
+        created: crate::now("%Y-%m-%d %H:%M"), apps: ids.to_vec() };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -234,10 +234,19 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
     ok
 }
 
-/// Run a shell command in a visible terminal and wait for it to finish (so sudo can ask for a password).
-fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
+/// Run a command in a visible terminal and wait for it to finish (so sudo / rclone can ask questions).
+/// Returns true if the command succeeded.
+pub fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
     let done = std::env::temp_dir().join(format!("burrow-term-{}.done", std::process::id()));
     let _ = std::fs::remove_file(&done);
+    #[cfg(windows)]
+    {
+        let full = format!("{script} & call echo %^errorlevel% > \"{}\" & echo. & pause", done.display());
+        let _ = Command::new("cmd").args(["/c", "start", "Burrow", "/wait", "cmd", "/c", &full]).status();
+        let rc = std::fs::read_to_string(&done).unwrap_or_default();
+        let _ = std::fs::remove_file(&done);
+        return rc.trim() == "0";
+    }
     // The script's exit code goes into the done-file, so a failed install isn't reported as a success.
     let full = format!("{script}; rc=$?; echo; if [ $rc -eq 0 ]; then echo 'Done - you can close this window.'; \
         else echo \"Something went wrong (exit $rc) - see above.\"; fi; echo $rc > {}", shq(&done.to_string_lossy()));

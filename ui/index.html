@@ -83,6 +83,25 @@
         </div>
         <h2>Restore</h2>
         <div id="snap-list" class="list"><div class="dim pad">No snapshots yet.</div></div>
+        <h2>Online backups</h2>
+        <div id="cloud-list" class="list"><div class="dim pad">Checking…</div></div>
+        <div class="actions">
+          <span class="note grow">Uses rclone. Sign-in happens in your browser or in rclone's own prompts - Burrow never sees your
+            passwords. Uploads only ever copy: deleting something here never deletes it from the cloud.</span>
+          <button id="cloud-add" class="primary">Add online backup…</button>
+        </div>
+        <h2>Your other PCs</h2>
+        <div class="card">
+          <p style="margin-top:0"><b>Syncthing</b> keeps your backup folder in sync between your own PCs, over your network or the
+            internet, without any cloud company in between.</p>
+          <ol class="note" style="padding-left:18px">
+            <li>Install Syncthing on each PC (button below, or Apps).</li>
+            <li>Open it on both PCs, and on one of them choose <b>Add Remote Device</b> using the other PC's ID.</li>
+            <li>Share your backup folder with that device. Burrow on the other PC then sees the same snapshots and profiles.</li>
+          </ol>
+          <div class="actions"><span class="grow"></span><button id="st-install">Install Syncthing</button>
+            <button id="st-open">Open Syncthing</button></div>
+        </div>
       </section>
 
       <div id="log" class="mono" aria-live="polite"></div>

@@ -4,6 +4,7 @@
 mod apps;
 mod backup;
 mod catalog;
+mod cloud;
 mod system;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,11 @@ use tauri::{AppHandle, Emitter};
 
 static SYS: OnceLock<system::SystemInfo> = OnceLock::new();
 
+/// The local time, formatted strftime-style (e.g. "%Y-%m-%d").
+pub(crate) fn now(fmt: &str) -> String {
+    jiff::Zoned::now().strftime(fmt).to_string()
+}
+
 fn sys() -> &'static system::SystemInfo {
     SYS.get_or_init(system::detect)
 }
@@ -21,6 +27,8 @@ fn sys() -> &'static system::SystemInfo {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 struct Settings {
     backup_folder: Option<String>,
+    #[serde(default)]
+    destinations: Vec<cloud::Destination>,
 }
 
 fn settings_file() -> PathBuf {
@@ -41,11 +49,11 @@ fn backup_folder() -> Result<PathBuf, String> {
 fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
     let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs");
     let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("burrow-{}.log", chrono::Local::now().format("%Y-%m-%d")));
+    let file = dir.join(format!("burrow-{}.log", crate::now("%Y-%m-%d")));
     move |line: String| {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-            let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%H:%M:%S"));
+            let _ = writeln!(f, "{} {line}", crate::now("%H:%M:%S"));
         }
         let _ = app.emit("log", line);
     }
@@ -78,10 +86,14 @@ fn set_backup_folder(path: String) -> Result<Settings, String> {
     }
     let mut s = load_settings();
     s.backup_folder = Some(path);
+    save_settings(&s)?;
+    Ok(s)
+}
+
+fn save_settings(s: &Settings) -> Result<(), String> {
     let f = settings_file();
     std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&f, serde_json::to_vec_pretty(&s).unwrap()).map_err(|e| e.to_string())?;
-    Ok(s)
+    std::fs::write(&f, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -95,7 +107,11 @@ async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::Snaps
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log(format!("=== Backing up {} app(s) ===", ids.len()));
-        backup::create(&dest, &ids, sys(), &log)
+        let snap = backup::create(&dest, &ids, sys(), &log)?;
+        for d in load_settings().destinations.iter().filter(|d| d.auto) {
+            cloud::upload(&dest, d, &log);
+        }
+        Ok(snap)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -179,13 +195,106 @@ async fn apps_install(app: AppHandle, ids: Vec<String>) -> usize {
     }).await.unwrap_or(0)
 }
 
+// ---------- online backups (rclone)
+#[derive(Serialize)]
+struct CloudStatus {
+    rclone: bool,
+    providers: Vec<cloud::Provider>,
+    destinations: Vec<cloud::Destination>,
+}
+
+#[tauri::command]
+fn cloud_status() -> CloudStatus {
+    let have = cloud::rclone().is_some();
+    let remotes = if have { cloud::remotes() } else { vec![] };
+    // forget destinations whose rclone remote was removed outside Burrow
+    let dests = load_settings().destinations.into_iter().filter(|d| !have || remotes.contains(&d.remote)).collect();
+    CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests }
+}
+
+#[tauri::command]
+async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>) -> Result<cloud::Destination, String> {
+    let p = cloud::PROVIDERS.iter().find(|p| p.id == provider).ok_or("unknown service")?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        let base = format!("burrow-{}", p.id);
+        if !cloud::remotes().contains(&base) {
+            log(format!("• Signing in to {} - a terminal window opens. {}", p.name, p.hint));
+            if !apps::run_in_terminal(&cloud::signin_command(&p), &log) || !cloud::remotes().contains(&base) {
+                return Err(format!("{} wasn't set up (the sign-in didn't finish)", p.name));
+            }
+        }
+        let (remote, encrypted) = match passphrase.filter(|s| !s.is_empty()) {
+            Some(pw) => (cloud::add_encryption(&base, &pw)?, true),
+            None => (base, false),
+        };
+        let d = cloud::Destination { remote, provider: p.name.to_string(), encrypted, auto: true };
+        let mut s = load_settings();
+        s.destinations.retain(|x| x.remote != d.remote);
+        s.destinations.push(d.clone());
+        save_settings(&s)?;
+        log(format!("+ {} added{} - new backups upload there automatically", p.name, if encrypted { " (encrypted)" } else { "" }));
+        Ok(d)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cloud_remove(remote: String) -> Result<(), String> {
+    cloud::remove(&remote)?;
+    let mut s = load_settings();
+    s.destinations.retain(|d| d.remote != remote);
+    save_settings(&s)
+}
+
+#[tauri::command]
+fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
+    let mut s = load_settings();
+    s.destinations.iter_mut().filter(|d| d.remote == remote).for_each(|d| d.auto = auto);
+    save_settings(&s)
+}
+
+#[tauri::command]
+async fn cloud_transfer(app: AppHandle, remote: String, up: bool) -> Result<bool, String> {
+    let dest = backup_folder()?;
+    let d = load_settings().destinations.into_iter().find(|d| d.remote == remote).ok_or("unknown destination")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        Ok(if up { cloud::upload(&dest, &d, &log) } else { cloud::download(&dest, &d, &log) })
+    }).await.map_err(|e| e.to_string())?
+}
+
+// ---------- Syncthing
+#[tauri::command]
+fn syncthing_open() -> Result<(), String> {
+    if !system::on_path("syncthing") {
+        return Err("Syncthing isn't installed yet".into());
+    }
+    let running = std::net::TcpStream::connect_timeout(&"127.0.0.1:8384".parse().unwrap(), std::time::Duration::from_millis(300)).is_ok();
+    if !running {
+        let mut c = std::process::Command::new("syncthing");
+        c.args(["serve", "--no-browser"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        c.spawn().map_err(|e| format!("couldn't start Syncthing: {e}"))?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    open_url("http://127.0.0.1:8384")
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(url).env_remove("LD_LIBRARY_PATH").spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
-            restore_preview, restore, apps_scan, profile_save, profile_list, apps_install
+            restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
+            cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

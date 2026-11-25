@@ -1,0 +1,11 @@
+# Opens pull requests when a dependency (or a pinned GitHub Action) has an update, including security fixes.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
