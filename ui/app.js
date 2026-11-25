@@ -23,7 +23,7 @@ listen("log", (e) => log(e.payload));
 
 function setBusy(on) {
   busy = on;
-  document.querySelectorAll("main button").forEach((b) => (b.disabled = on));
+  document.querySelectorAll("main button:not(#prog-cancel)").forEach((b) => (b.disabled = on));
 }
 
 async function run(fn) {
@@ -58,6 +58,7 @@ function show(page) {
   document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
   if (page === "apps" && !appsLoaded) loadApps();
   if (page === "backups") loadBackups();
+  if (page === "images") loadImages();
 }
 $("#ai-banner-close").addEventListener("click", () => { $("#ai-banner").remove(); document.body.classList.add("no-banner"); });
 
@@ -221,6 +222,53 @@ $("#games-backup").addEventListener("click", () => run(async () => {
 function human(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB`
     : `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+// ---------- OS images
+let IMGS = null, imgFolder = "";
+listen("progress", (e) => {
+  const [done, total, label] = e.payload;
+  if (label === "hide") { $("#progress").hidden = true; return; }
+  $("#progress").hidden = false;
+  $("#prog-label").textContent = label === "done" ? "Done" : label;
+  $("#prog-fill").style.width = `${total ? Math.min(100, (done / total) * 100) : 0}%`;
+});
+$("#prog-cancel").addEventListener("click", () => invoke("image_cancel"));
+
+async function loadImages() {
+  if (!imgFolder) imgFolder = await invoke("downloads_folder");
+  $("#img-dest").textContent = imgFolder;
+  if (IMGS) return;
+  IMGS = await invoke("images_list");
+  $("#img-list").innerHTML = IMGS.map((i) => `<div class="item">
+      <span><span class="name">${esc(i.name)}</span><br><span class="note">${esc(i.desc)}</span>
+      ${i.page ? "" : `<br><span class="note" id="ver-${i.id}" style="color:var(--accent)">newest: checking…</span>`}</span>
+      <span class="meta"><button data-img="${esc(i.id)}" class="${i.page ? "" : "primary"}">${i.page ? "Open page" : "Download"}</button></span></div>`).join("");
+  document.querySelectorAll("[data-img]").forEach((b) => b.addEventListener("click", () => getImage(IMGS.find((i) => i.id === b.dataset.img))));
+  for (const i of IMGS.filter((i) => !i.page)) {   // one site at a time - gentle on the projects' servers
+    try { $("#ver-" + i.id).textContent = "newest: " + (await invoke("image_lookup", { id: i.id })).label; }
+    catch { $("#ver-" + i.id).textContent = "couldn't check right now - Download still finds the newest"; }
+  }
+}
+
+$("#img-dest-pick").addEventListener("click", async () => {
+  const p = await invoke("pick_folder");
+  if (p) { imgFolder = p; $("#img-dest").textContent = p; }
+});
+
+async function getImage(img) {
+  if (img.page) return invoke("image_open_page", { id: img.id });
+  await run(async () => {
+    const r = await invoke("image_download", { id: img.id, folder: imgFolder });
+    const cls = r.ok ? "ok" : "bad";
+    await ask(r.ok ? "✓ Checksum verified" : "✗ Checksums don't match",
+      `<p>${r.ok ? `${esc(r.label)} is genuine: the SHA-256 of the downloaded file matches the one the project publishes.`
+        : "The downloaded file isn't what the project published, so it was deleted. Try again later - a mirror may be out of date."}</p>
+       <p class="label">Official SHA-256</p><p class="note">${esc(r.source)}</p><div class="hash ${cls}">${esc(r.expected)}</div>
+       <p class="label">SHA-256 of your download (worked out by Burrow)</p><p class="note">${esc(r.path || "(deleted)")}</p>
+       <div class="hash ${cls}">${esc(r.actual)}</div>`, r.ok && r.path ? "Open folder" : "Close", r.ok && !!r.path)
+      .then((open) => { if (open && r.ok && r.path) invoke("open_folder", { path: r.path }); });
+  });
 }
 
 // ---------- online backups

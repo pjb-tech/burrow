@@ -93,3 +93,11 @@ dialog h2 { font-size: 20px; text-transform: none; letter-spacing: 0; color: var
 input.pw { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--border); border-radius: 10px;
   padding: 8px 12px; outline: none; }
 input.pw:focus { border-color: var(--accent2); }
+#progress { margin-top: 12px; }
+.prow { display: flex; align-items: center; color: var(--dim); font-size: 12.5px; }
+.pbar { height: 8px; border-radius: 4px; background: var(--chip); overflow: hidden; margin-top: 4px; }
+#prog-fill { height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width .3s; }
+button.link { background: none; border: none; color: var(--accent2); padding: 0; font-weight: 500; }
+.hash { font-family: "Noto Sans Mono", Consolas, monospace; font-size: 12px; background: var(--side); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; word-break: break-all; user-select: all; }
+.hash.ok { color: var(--good); } .hash.bad { color: var(--bad); }

@@ -6,6 +6,7 @@ mod backup;
 mod catalog;
 mod cloud;
 mod games;
+mod images;
 mod system;
 
 use serde::{Deserialize, Serialize};
@@ -211,6 +212,67 @@ async fn games_scan(app: AppHandle) -> Result<Vec<games::GameFound>, String> {
     }).await.map_err(|e| e.to_string())?
 }
 
+// ---------- OS images
+static IMG_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn images_list() -> Vec<images::Image> {
+    images::IMAGES.to_vec()
+}
+
+#[tauri::command]
+fn downloads_folder() -> String {
+    dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).unwrap_or_default().to_string_lossy().into()
+}
+
+#[tauri::command]
+async fn image_lookup(id: String) -> Result<images::Resolved, String> {
+    tauri::async_runtime::spawn_blocking(move || images::resolve(&id)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn image_download(app: AppHandle, id: String, folder: String) -> Result<images::DownloadResult, String> {
+    let dir = PathBuf::from(&folder);
+    if !dir.is_dir() {
+        return Err(format!("{folder} isn't a folder"));
+    }
+    IMG_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        log("=== Downloading an OS image ===".into());
+        let prog = |done: u64, total: u64, label: String| { let _ = app.emit("progress", (done, total, label)); };
+        let r = images::download(&id, &dir, &log, &prog, &IMG_CANCEL);
+        let _ = app.emit("progress", (1u64, 1u64, "hide".to_string()));
+        if let Err(e) = &r {
+            log(format!("! {e}"));
+        }
+        r
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn image_cancel() {
+    IMG_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Opens only the official pages listed in the image list (never an arbitrary URL from the page).
+#[tauri::command]
+fn image_open_page(id: String) -> Result<(), String> {
+    let url = images::IMAGES.iter().find(|i| i.id == id).and_then(|i| i.page).ok_or("no page for that image")?;
+    open_url(url)
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let dir = if p.is_dir() { p } else { p.parent().map(|x| x.to_path_buf()).ok_or("bad path")? };
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(&dir).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(&dir).env_remove("LD_LIBRARY_PATH").spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 // ---------- online backups (rclone)
 #[derive(Serialize)]
 struct CloudStatus {
@@ -310,7 +372,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
-            games_scan, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
+            open_folder, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

@@ -20,6 +20,7 @@
       <button class="nav active" data-page="home"><span class="ico">⌂</span>Home</button>
       <button class="nav" data-page="apps"><span class="ico">⬇</span>Apps</button>
       <button class="nav" data-page="backups"><span class="ico">⟲</span>Backups</button>
+      <button class="nav" data-page="images"><span class="ico">◉</span>OS images</button>
       <div class="side-bottom">
         <div id="version" class="dim">Burrow 0.2.0</div>
       </div>
@@ -113,6 +114,20 @@
         </div>
       </section>
 
+      <!-- OS images -->
+      <section id="page-images" class="page">
+        <h1>OS images</h1>
+        <p class="sub">The newest install image, straight from each project, checked against the SHA-256 checksum the
+          project publishes. Write it to a USB stick with Fedora Media Writer, Rufus, balenaEtcher or Ventoy.</p>
+        <div class="card row">
+          <div class="grow"><div class="label">Saves to</div><div id="img-dest" class="mono dim">…</div></div>
+          <button id="img-dest-pick">Change…</button>
+        </div>
+        <div id="img-list" class="list" style="margin-top:12px"></div>
+      </section>
+
+      <div id="progress" hidden><div class="prow"><span id="prog-label"></span><span class="grow"></span>
+        <button id="prog-cancel" class="link">cancel</button></div><div class="pbar"><div id="prog-fill"></div></div></div>
       <div id="log" class="mono" aria-live="polite"></div>
     </main>
   </div>
