@@ -199,6 +199,30 @@ async function restoreFlow(snap) {
   });
 }
 
+// ---------- game saves
+$("#games-find").addEventListener("click", () => run(async () => {
+  $("#game-list").innerHTML = `<div class="pad dim">Looking for game saves…</div>`;
+  const games = await invoke("games_scan");
+  $("#game-list").innerHTML = games.length ? games.map((g) => `<label class="item">
+      <input type="checkbox" value="${esc(g.id)}" checked>
+      <span><span class="name">${esc(g.name)}</span>${g.via ? ` <span class="chip">${esc(g.via.toUpperCase())}</span>` : ""}
+      <br><span class="note">${esc(g.paths[0])}${g.paths.length > 1 ? ` (+${g.paths.length - 1} more)` : ""}</span></span>
+      <span class="meta">${esc(human(g.bytes))}</span></label>`).join("")
+    : `<div class="dim pad">No game saves found on this PC.</div>`;
+}));
+
+$("#games-backup").addEventListener("click", () => run(async () => {
+  const ids = [...document.querySelectorAll("#game-list input:checked")].map((c) => c.value);
+  if (!ids.length) return log("- find game saves first, then tick the games to back up");
+  await invoke("backup_create", { ids });
+  await loadSnapshots();
+}));
+
+function human(n) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB`
+    : `${(n / 1073741824).toFixed(2)} GB`;
+}
+
 // ---------- online backups
 let CLOUD = null;
 async function loadCloud() {

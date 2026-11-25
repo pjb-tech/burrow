@@ -5,7 +5,44 @@
 //!   Burrow/<host> (<os>)/<YYYY-MM-DD_HH-MM-SS>/<app id>/<entry #>/<files...>
 //!   Burrow/<host> (<os>)/safety/<time>/...   what a restore replaced
 
-use crate::catalog::{self, App};
+use crate::catalog;
+use crate::games::GameFound;
+
+/// Something Burrow can back up: a catalog app or a game found by the game-save scan.
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    templates: Vec<String>,
+    excludes: Vec<String>,
+}
+
+impl Item {
+    fn backup_templates(&self, _os: &str) -> Vec<String> {
+        self.templates.clone()
+    }
+    fn excludes(&self) -> Vec<String> {
+        self.excludes.clone()
+    }
+}
+
+/// Look up an item to back up: "game:<name>" ids come from the latest game scan, the rest from the catalog.
+fn resolve(id: &str, os: &str, games: &[GameFound]) -> Option<Item> {
+    if id.starts_with("game:") {
+        let g = games.iter().find(|g| g.id == id)?;
+        return Some(Item { id: g.id.clone(), name: g.name.clone(),
+            templates: g.paths.iter().map(|p| crate::games::to_template(p)).collect(), excludes: vec![] });
+    }
+    let a = catalog::find(id)?;
+    Some(Item { id: a.id.clone(), name: a.name.clone(), templates: a.backup_templates(os), excludes: a.excludes() })
+}
+
+/// For preview/restore: the name to show (the paths come from the snapshot's own manifest).
+fn label(id: &str) -> Option<Item> {
+    match id.strip_prefix("game:") {
+        Some(name) => Some(Item { id: id.to_string(), name: name.to_string(), templates: vec![], excludes: vec![] }),
+        None => catalog::find(id).map(|a| Item { id: a.id, name: a.name, templates: vec![], excludes: vec![] }),
+    }
+}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -141,7 +178,7 @@ pub fn candidates(os: &str) -> Vec<BackupCandidate> {
 }
 
 /// Make a snapshot of the given apps. `log` gets one line per step.
-pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, log: &dyn Fn(String))
+pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, games: &[GameFound], log: &dyn Fn(String))
     -> Result<SnapshotInfo, String> {
     let created = crate::now("%Y-%m-%d_%H-%M-%S");
     let snap = host_dir(dest, sys).join(&created);
@@ -152,7 +189,7 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, log:
     };
     let (mut files, mut bytes) = (0usize, 0u64);
     for id in ids {
-        let Some(app) = catalog::find(id) else { continue };
+        let Some(app) = resolve(id, &sys.os, games) else { continue };
         log(format!("• {}", app.name));
         let mut records = vec![];
         for (i, tmpl) in app.backup_templates(&sys.os).iter().enumerate() {
@@ -262,7 +299,7 @@ fn read_manifest(snap: &Path) -> Result<Manifest, String> {
 }
 
 /// The stored file for a manifest entry + where it goes on this PC.
-fn locate(snap: &Path, app: &App, idx: usize, rec: &EntryRecord, rel: &str) -> Option<(PathBuf, PathBuf)> {
+fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str) -> Option<(PathBuf, PathBuf)> {
     if !safe_rel(rel) {
         return None;
     }
@@ -283,7 +320,7 @@ pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
         if !ids.contains(id) {
             continue;
         }
-        let Some(app) = catalog::find(id) else { continue };
+        let Some(app) = label(id) else { continue };
         let mut p = AppPreview { id: id.clone(), name: app.name.clone(), ..Default::default() };
         for (idx, rec) in recs.iter().enumerate() {
             if let Some(t) = catalog::expand(&rec.template) {
@@ -317,7 +354,7 @@ pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usiz
         if !ids.contains(id) {
             continue;
         }
-        let Some(app) = catalog::find(id) else { continue };
+        let Some(app) = label(id) else { continue };
         log(format!("• {}", app.name));
         for (idx, rec) in recs.iter().enumerate() {
             for (rel, want) in &rec.files {

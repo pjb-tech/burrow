@@ -5,6 +5,7 @@ mod apps;
 mod backup;
 mod catalog;
 mod cloud;
+mod games;
 mod system;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter};
 
 static SYS: OnceLock<system::SystemInfo> = OnceLock::new();
+/// Results of the latest game-save scan (backups of "game:..." ids use these paths).
+static GAMES: std::sync::Mutex<Vec<games::GameFound>> = std::sync::Mutex::new(Vec::new());
 
 /// The local time, formatted strftime-style (e.g. "%Y-%m-%d").
 pub(crate) fn now(fmt: &str) -> String {
@@ -107,7 +110,8 @@ async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::Snaps
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log(format!("=== Backing up {} app(s) ===", ids.len()));
-        let snap = backup::create(&dest, &ids, sys(), &log)?;
+        let found = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
+        let snap = backup::create(&dest, &ids, sys(), &found, &log)?;
         for d in load_settings().destinations.iter().filter(|d| d.auto) {
             cloud::upload(&dest, d, &log);
         }
@@ -193,6 +197,18 @@ async fn apps_install(app: AppHandle, ids: Vec<String>) -> usize {
         log(format!("=== Done: {n} installed ==="));
         n
     }).await.unwrap_or(0)
+}
+
+#[tauri::command]
+async fn games_scan(app: AppHandle) -> Result<Vec<games::GameFound>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        let found = games::scan(&sys().os, &log)?;
+        if let Ok(mut g) = GAMES.lock() {
+            *g = found.clone();
+        }
+        Ok(found)
+    }).await.map_err(|e| e.to_string())?
 }
 
 // ---------- online backups (rclone)
@@ -294,7 +310,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
-            cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            games_scan, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

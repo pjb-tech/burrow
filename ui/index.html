@@ -21,7 +21,7 @@
       <button class="nav" data-page="apps"><span class="ico">⬇</span>Apps</button>
       <button class="nav" data-page="backups"><span class="ico">⟲</span>Backups</button>
       <div class="side-bottom">
-        <div id="version" class="dim">Burrow 0.1.1</div>
+        <div id="version" class="dim">Burrow 0.2.0</div>
       </div>
     </nav>
 
@@ -80,6 +80,15 @@
         <div class="actions">
           <span class="grow"></span>
           <button id="bk-run" class="primary">Back up selected</button>
+        </div>
+        <h2>Game saves</h2>
+        <div id="game-list" class="list"><div class="dim pad">Press "Find game saves" to look for your games' saves -
+          including Steam/Proton games on Linux.</div></div>
+        <div class="actions">
+          <span class="note grow">Save locations come from the <b>Ludusavi manifest</b> (MIT), which is built from
+            PCGamingWiki data. Burrow downloads it (about 18 MB) and refreshes it weekly.</span>
+          <button id="games-find">Find game saves</button>
+          <button id="games-backup" class="primary">Back up selected games</button>
         </div>
         <h2>Restore</h2>
         <div id="snap-list" class="list"><div class="dim pad">No snapshots yet.</div></div>

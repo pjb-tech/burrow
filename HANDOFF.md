@@ -1,4 +1,4 @@
-# Burrow: handoff (paused 11/25/2026)
+# Burrow: handoff (updated 11/25/2026)
 
 Project: `~/Projects/burrow`, private repo https://github.com/pjb-tech/burrow, GPL-3.0-or-later, fully AI-coded
 (notice at the top of the README and as a banner in the app). Rust + Tauri v2, plain HTML/CSS/JS UI in `ui/`,
@@ -18,6 +18,8 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 - Online backups: rclone with Burrow's own config (`~/.config/burrow/rclone.conf`), 9 services, encryption on by
   default (crypt section written by Burrow, passphrase obscured like `rclone obscure`), copy-only uploads, auto upload.
 - Syncthing: install + open, with a short guide.
+- Game saves (v0.2.0): Ludusavi manifest (MIT, PCGamingWiki data) downloaded weekly to ~/.local/share/burrow; native, Proton and
+  install-folder saves across all Steam libraries; files grouped into their folder; live tests: `cargo test --release -- --ignored`.
 - Log file: `~/.local/share/burrow/logs/` (`%LOCALAPPDATA%\burrow\logs` on Windows).
 
 ## Tested
@@ -28,8 +30,7 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Next
 1. User tests online backups in the CachyOS VM (launch Burrow from Dolphin so pkexec/terminals work).
 2. Test the Windows build in the Windows 11 VM (`/mnt/games/VMs/windows-11.conf`).
-3. Game saves via the Ludusavi manifest (not built yet).
-4. Ask the user which extras to add: OS images, quick tweaks, dual-boot sharing.
+3. Extras the user chose (11/25): OS images, quick tweaks, dual-boot sharing (port from Foxhole). Game saves are done (v0.2.0).
 5. More distro-specific app lists.
 
 ## Build notes

@@ -10,6 +10,9 @@ feels like yours again in minutes.
 
 - **Backups**: Burrow detects the apps on your PC and backs up their settings as dated snapshots. Restoring
   shows a preview first and keeps a safety copy of what it replaces.
+- **Game saves**: finds the saves of thousands of games, including Steam/Proton games on Linux, using the
+  [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) (MIT, built from
+  [PCGamingWiki](https://www.pcgamingwiki.com) data), and backs them up like any other settings.
 - **Apps**: scan the apps on this PC into a profile, then reinstall the same apps from that profile on
   another PC, even across operating systems. It uses winget on Windows, and pacman/AUR, dnf, apt, zypper or
   Flatpak on Linux.
