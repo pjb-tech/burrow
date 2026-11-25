@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -424,7 +425,7 @@ fn current_wallpaper() -> Option<PathBuf> {
         let mut buf = [0u16; 520];
         SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, buf.as_mut_ptr().cast(), 0);
         let s = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)]);
-        return Some(PathBuf::from(s)).filter(|p| p.is_file());
+        Some(PathBuf::from(s)).filter(|p| p.is_file())
     }
     #[cfg(not(windows))]
     {
@@ -464,7 +465,7 @@ pub fn apply_wallpaper(backup_folder: &Path, log: &dyn Fn(String)) -> Result<(),
             return Err("Windows didn't accept the wallpaper".into());
         }
         log("+ desktop wallpaper set".into());
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
