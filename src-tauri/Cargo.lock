@@ -242,6 +242,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "ureq",
  "walkdir",
+ "windows-sys 0.61.2",
  "winreg 0.55.0",
  "yaml-rust2",
 ]

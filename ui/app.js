@@ -60,6 +60,7 @@ function show(page) {
   if (page === "backups") loadBackups();
   if (page === "images") loadImages();
   if (page === "tweaks") loadTweaks();
+  if (page === "dualboot") loadDualboot();
 }
 $("#ai-banner-close").addEventListener("click", () => { $("#ai-banner").remove(); document.body.classList.add("no-banner"); });
 
@@ -224,6 +225,24 @@ function human(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB`
     : `${(n / 1073741824).toFixed(2)} GB`;
 }
+
+// ---------- dual-boot
+async function loadDualboot() {
+  try {
+    const st = await invoke("dualboot_status");
+    $("#db-layout").innerHTML = st.layout ? `<b>${esc(st.layout)}</b><br><span class="note">saved from ${esc(st.saved_from)}</span>` : "No shared layout saved yet.";
+    $("#db-wall").innerHTML = st.wallpaper ? `<b>${esc(st.wallpaper)}</b>` : "No shared wallpaper saved yet.";
+  } catch (e) {
+    $("#db-layout").textContent = "Choose a backup folder first (Backups page).";
+    $("#db-wall").textContent = "";
+  }
+}
+document.querySelectorAll("[data-db]").forEach((b) => b.addEventListener("click", () => run(async () => {
+  const what = b.dataset.db;
+  if (what === "apply-layout" && !(await ask("Apply the saved monitor layout?",
+      "<p>Your screens may flicker or go dark for a moment while they switch. Screens that aren't in the saved layout are turned off.</p>", "Apply"))) return;
+  try { await invoke("dualboot_do", { what }); } finally { await loadDualboot(); }
+})));
 
 // ---------- quick tweaks
 async function loadTweaks() {

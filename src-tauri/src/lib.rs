@@ -8,6 +8,7 @@ mod cloud;
 mod games;
 mod images;
 mod tweaks;
+mod dualboot;
 mod system;
 
 use serde::{Deserialize, Serialize};
@@ -274,6 +275,49 @@ fn open_folder(path: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------- dual-boot sharing
+#[derive(Serialize)]
+struct DualbootStatus {
+    layout: Option<String>,
+    saved_from: Option<String>,
+    wallpaper: Option<String>,
+}
+
+#[tauri::command]
+fn dualboot_status() -> Result<DualbootStatus, String> {
+    let dest = backup_folder()?;
+    let l = dualboot::read_layout(&dest);
+    Ok(DualbootStatus {
+        layout: l.as_ref().map(dualboot::summary),
+        saved_from: l.map(|l| l.saved_from),
+        wallpaper: dualboot::wallpaper_file(&dest).and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string())),
+    })
+}
+
+/// what: "save-layout" | "apply-layout" | "save-wallpaper" | "apply-wallpaper"
+#[tauri::command]
+async fn dualboot_do(app: AppHandle, what: String) -> Result<(), String> {
+    let dest = backup_folder()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        let r = match what.as_str() {
+            "save-layout" => dualboot::save_layout(&dest, &sys().name, &log).map(|_| ()),
+            "apply-layout" => {
+                let l = dualboot::read_layout(&dest).ok_or("no shared layout saved yet")?;
+                log(format!("=== Applying the shared monitor layout: {}", dualboot::summary(&l)));
+                dualboot::apply(&l, &log)
+            }
+            "save-wallpaper" => dualboot::save_wallpaper(&dest, &log).map(|_| ()),
+            "apply-wallpaper" => dualboot::apply_wallpaper(&dest, &log),
+            _ => Err("unknown action".into()),
+        };
+        if let Err(e) = &r {
+            log(format!("! {e}"));
+        }
+        r
+    }).await.map_err(|e| e.to_string())?
+}
+
 // ---------- quick tweaks
 #[tauri::command]
 async fn tweaks_list() -> Vec<tweaks::TweakInfo> {
@@ -389,7 +433,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, tweaks_list, tweak_set, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");
