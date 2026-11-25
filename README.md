@@ -13,6 +13,13 @@ feels like yours again in minutes.
 - **Game saves**: finds the saves of thousands of games, including Steam/Proton games on Linux, using the
   [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) (MIT, built from
   [PCGamingWiki](https://www.pcgamingwiki.com) data), and backs them up like any other settings.
+- **Online backups**: Google Drive, Proton Drive, OneDrive, Dropbox, pCloud, MEGA, Nextcloud/WebDAV, Backblaze B2 and S3,
+  through rclone, encrypted with your own passphrase before upload (on by default). Uploads only ever copy.
+- **OS images**: the newest Fedora KDE, Nobara KDE, CachyOS, Arch, Bazzite and Pop!_OS images, checked against each project's
+  published SHA-256 (both checksums are shown).
+- **Quick tweaks**: one-click Windows and KDE Plasma tweaks (no ads, raw mouse, instant animations...). Your old settings are
+  saved first, so Undo puts back exactly what was there.
+- **Dual-boot**: one monitor layout (including mirrored screens like capture cards) and one wallpaper for both OSes.
 - **Apps**: scan the apps on this PC into a profile, then reinstall the same apps from that profile on
   another PC, even across operating systems. It uses winget on Windows, and pacman/AUR, dnf, apt, zypper or
   Flatpak on Linux.

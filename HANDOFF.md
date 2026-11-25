@@ -7,7 +7,7 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Released
 - **v0.2.0** (pre-release): game saves. AppImage, Windows installer, portable EXE, SHA256SUMS.txt. Built in ~14 min.
 - v0.1.1: first full release (the installer was attached by hand; the workflow is fixed since).
-- Not released yet (on main): OS images page, Quick tweaks page, Windows lint job in the Security workflow.
+- **v0.3.0**: OS images, quick tweaks, dual-boot sharing (monitor layout + wallpaper). The Security workflow lints on Windows too.
 
 ## Features
 - Home: system detection (OS, distro + brand color, desktop, package managers, AUR helper).
@@ -34,8 +34,8 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Next
 1. User tests online backups in the CachyOS VM (launch Burrow from Dolphin so pkexec/terminals work).
 2. Test the Windows build in the Windows 11 VM (`/mnt/games/VMs/windows-11.conf`).
-3. Last extra the user chose: dual-boot sharing (shared monitor layout incl. capture-card mirror + wallpaper; port from Foxhole's
-   setup engine). Game saves, OS images and quick tweaks are done.
+3. All four extras are built. Not yet tried on real hardware: Windows tweaks, Windows monitor-layout apply (needs a multi-monitor
+   Windows PC; compiles and lints in CI), dual-boot wallpaper apply on Windows.
 5. More distro-specific app lists.
 
 ## Build notes
