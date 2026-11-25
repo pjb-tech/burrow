@@ -7,6 +7,7 @@ mod catalog;
 mod cloud;
 mod games;
 mod images;
+mod tweaks;
 mod system;
 
 use serde::{Deserialize, Serialize};
@@ -273,6 +274,21 @@ fn open_folder(path: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------- quick tweaks
+#[tauri::command]
+async fn tweaks_list() -> Vec<tweaks::TweakInfo> {
+    tauri::async_runtime::spawn_blocking(|| tweaks::for_this_pc(sys()).iter().map(tweaks::info).collect()).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn tweak_set(app: AppHandle, id: String, undo: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let t = tweaks::for_this_pc(sys()).into_iter().find(|t| t.id == id).ok_or("unknown tweak")?;
+        let log = logger(&app);
+        if undo { tweaks::undo(&t, &log) } else { tweaks::apply(&t, &log) }
+    }).await.map_err(|e| e.to_string())?
+}
+
 // ---------- online backups (rclone)
 #[derive(Serialize)]
 struct CloudStatus {
@@ -373,7 +389,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, tweaks_list, tweak_set, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

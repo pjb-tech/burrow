@@ -59,6 +59,7 @@ function show(page) {
   if (page === "apps" && !appsLoaded) loadApps();
   if (page === "backups") loadBackups();
   if (page === "images") loadImages();
+  if (page === "tweaks") loadTweaks();
 }
 $("#ai-banner-close").addEventListener("click", () => { $("#ai-banner").remove(); document.body.classList.add("no-banner"); });
 
@@ -222,6 +223,25 @@ $("#games-backup").addEventListener("click", () => run(async () => {
 function human(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB`
     : `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+// ---------- quick tweaks
+async function loadTweaks() {
+  const list = await invoke("tweaks_list");
+  const pill = { on: `<span class="chip ok">ON</span>`, partly: `<span class="chip warn">PARTLY</span>`, off: `<span class="chip off">OFF</span>` };
+  $("#tweak-list").innerHTML = list.length ? list.map((t) => `<div class="item" style="cursor:default;align-items:flex-start">
+      <span style="padding-top:2px">${pill[t.state]}</span>
+      <span class="grow"><span class="name">${esc(t.name)}</span>${t.admin ? ` <span class="chip">ADMIN</span>` : ""}
+        <br><span class="note">${esc(t.desc)}</span>${t.when ? `<br><span class="note" style="color:var(--warn)">${esc(t.when)}</span>` : ""}
+        <details><summary class="note" style="color:var(--accent2);cursor:pointer">what it changes</summary>
+        <div class="mono note">${t.changes.map(esc).join("<br>")}</div></details></span>
+      <span class="meta">${t.can_undo ? `<button data-undo="${esc(t.id)}">Undo</button> ` : ""}
+        <button data-apply="${esc(t.id)}" class="${t.state === "on" ? "" : "primary"}" ${t.state === "on" ? "disabled" : ""}>${t.state === "on" ? "Applied" : "Apply"}</button></span></div>`).join("")
+    : `<div class="pad dim">No quick tweaks for this system yet (they're for Windows and KDE Plasma).</div>`;
+  document.querySelectorAll("[data-apply],[data-undo]").forEach((b) => b.addEventListener("click", () => run(async () => {
+    const undo = !!b.dataset.undo, id = b.dataset.undo || b.dataset.apply;
+    try { await invoke("tweak_set", { id, undo }); } finally { await loadTweaks(); }
+  })));
 }
 
 // ---------- OS images
