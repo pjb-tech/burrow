@@ -7,6 +7,8 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Released
 - **v0.2.0** (pre-release): game saves. AppImage, Windows installer, portable EXE, SHA256SUMS.txt. Built in ~14 min.
 - v0.1.1: first full release (the installer was attached by hand; the workflow is fixed since).
+- **v0.3.1**: security audit fixes (restore only to known locations; tampered manifests blocked; symlinks refused; sensitive
+  folders never game saves; shared layout validated; Windows sign-in terminal quoting).
 - **v0.3.0**: OS images, quick tweaks, dual-boot sharing (monitor layout + wallpaper). The Security workflow lints on Windows too.
 
 ## Features
