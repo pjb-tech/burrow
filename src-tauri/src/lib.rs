@@ -58,7 +58,11 @@ fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
     let file = dir.join(format!("burrow-{}.log", crate::now("%Y-%m-%d")));
     move |line: String| {
         use std::io::Write;
+        let new_file = !file.exists();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+            if new_file && cfg!(windows) {
+                let _ = f.write_all(b"\xEF\xBB\xBF"); // UTF-8 marker so Windows tools show "•" etc. correctly
+            }
             let _ = writeln!(f, "{} {line}", crate::now("%H:%M:%S"));
         }
         let _ = app.emit("log", line);
@@ -389,10 +393,18 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         let base = format!("burrow-{}", p.id);
+        if cloud::remotes().contains(&base) && !cloud::usable(&base) {
+            log(format!("- the saved {} sign-in doesn't work (unfinished or expired) - signing in again", p.name));
+            let _ = cloud::remove(&base);
+        }
         if !cloud::remotes().contains(&base) {
             log(format!("• Signing in to {} - a terminal window opens. {}", p.name, p.hint));
-            if !apps::run_in_terminal(&cloud::signin_command(&p), &log) || !cloud::remotes().contains(&base) {
-                return Err(format!("{} wasn't set up (the sign-in didn't finish)", p.name));
+            let ok = apps::run_in_terminal(&cloud::signin_command(&p), &log) && cloud::remotes().contains(&base) && cloud::usable(&base);
+            if !ok {
+                let _ = cloud::remove(&base); // don't leave a half-made sign-in behind
+                let msg = format!("{} wasn't set up (the sign-in didn't finish)", p.name);
+                log(format!("! {msg}"));
+                return Err(msg);
             }
         }
         let (remote, encrypted) = match passphrase.filter(|s| !s.is_empty()) {

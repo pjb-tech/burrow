@@ -23,7 +23,45 @@ pub struct SystemInfo {
     pub color: String,
 }
 
+/// Windows only gives a running program the PATH from when it started, so programs winget installs while
+/// Burrow is open (rclone, Syncthing...) wouldn't be found. Merge in the current PATH from the registry.
+#[cfg(windows)]
+pub fn refresh_path() {
+    use winreg::{enums::*, RegKey};
+    let read = |root: RegKey, key: &str| root.open_subkey(key).and_then(|k| k.get_value::<String, _>("Path")).unwrap_or_default();
+    let fresh = format!("{};{}", read(RegKey::predef(HKEY_LOCAL_MACHINE), r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        read(RegKey::predef(HKEY_CURRENT_USER), "Environment"));
+    let expand = |s: &str| -> String {
+        // expand %VAR% from this process's environment
+        let mut out = String::new();
+        let mut parts = s.split('%');
+        if let Some(first) = parts.next() { out.push_str(first); }
+        let rest: Vec<&str> = parts.collect();
+        let mut i = 0;
+        while i < rest.len() {
+            if i + 1 < rest.len() {
+                match std::env::var(rest[i]) { Ok(v) => out.push_str(&v), Err(_) => { out.push('%'); out.push_str(rest[i]); out.push('%'); } }
+                out.push_str(rest[i + 1]);
+                i += 2;
+            } else { out.push('%'); out.push_str(rest[i]); i += 1; }
+        }
+        out
+    };
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    for d in fresh.split(';').map(|d| expand(d.trim())).filter(|d| !d.is_empty()) {
+        let d = std::path::PathBuf::from(d);
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(dirs) {
+        std::env::set_var("PATH", joined);
+    }
+}
+
 pub fn on_path(prog: &str) -> bool {
+    #[cfg(windows)]
+    refresh_path();
     let Some(paths) = std::env::var_os("PATH") else { return false };
     std::env::split_paths(&paths).any(|dir| {
         let p = dir.join(prog);

@@ -128,6 +128,24 @@ pub fn add_encryption(base: &str, passphrase: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// Does this remote actually work (signed in, reachable)? rclone writes a remote's entry BEFORE the sign-in
+/// finishes, so a cancelled sign-in leaves an entry without a login - this catches that.
+pub fn usable(remote: &str) -> bool {
+    let Ok(mut child) = rc().args(["lsf", &format!("{remote}:"), "--max-depth", "1", "--dirs-only", "--contimeout", "15s"])
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(300)),
+            _ => {
+                let _ = child.kill();
+                return false;
+            }
+        }
+    }
+}
+
 /// Remove a remote (and its encrypted layer) from Burrow's rclone config. Cloud files are NOT deleted.
 pub fn remove(remote: &str) -> Result<(), String> {
     let base = remote.trim_end_matches("-encrypted");
