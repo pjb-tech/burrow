@@ -239,6 +239,20 @@ fn group_by_folder(paths: Vec<PathBuf>, cx: &Ctx, prefixes: &[PathBuf]) -> Vec<P
     out
 }
 
+/// Places that must never count as a game's save folder, whatever the downloaded manifest says
+/// (keys, autostart, shell start-up files, program folders...).
+fn sensitive(p: &Path, home: &Path) -> bool {
+    let Ok(rel) = p.strip_prefix(home) else { return false };
+    let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+    if rel.is_empty() || rel == "documents" || rel == "appdata" || rel.starts_with("appdata/roaming/microsoft/windows/start menu") {
+        return true;
+    }
+    const BAD: [&str; 16] = [".ssh", ".gnupg", ".config/autostart", ".config/systemd", ".config/environment.d", ".local/bin",
+        ".local/share/applications", ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish",
+        ".config/burrow", ".xinitrc"];
+    BAD.iter().any(|b| rel == *b || rel.starts_with(&format!("{b}/")))
+}
+
 fn size_of(paths: &[PathBuf]) -> u64 {
     paths.iter().map(|p| {
         if p.is_file() {
@@ -295,6 +309,7 @@ pub fn scan(os: &str, log: &dyn Fn(String)) -> Result<Vec<GameFound>, String> {
         }
         paths.sort();
         paths.dedup();
+        paths.retain(|p| !sensitive(p, &cx.home));
         let paths = group_by_folder(paths, &cx, &prefixes);
         if paths.is_empty() {
             continue;
@@ -350,11 +365,29 @@ mod roundtrip {
         std::fs::create_dir_all(&dest).unwrap();
         let ids: Vec<String> = found.iter().map(|g| g.id.clone()).collect();
         let snap = crate::backup::create(&dest, &ids, &sys, &found, &|l| println!("{l}")).unwrap();
-        let pv = crate::backup::preview(std::path::Path::new(&snap.path), &ids).unwrap();
+        let pv = crate::backup::preview(std::path::Path::new(&snap.path), &ids, &sys.os, &found).unwrap();
         for p in &pv {
             println!("PREVIEW {:40} same={} changed={} new={} damaged={}", p.name, p.same, p.changed, p.new, p.damaged);
             assert_eq!(p.changed + p.new + p.damaged, 0, "a fresh backup should match the PC exactly");
         }
         std::fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::path::Path;
+    #[test]
+    fn sensitive_locations_are_never_saves() {
+        let home = Path::new("/home/u");
+        for bad in ["/home/u", "/home/u/.ssh", "/home/u/.ssh/id_ed25519", "/home/u/.config/autostart/x.desktop", "/home/u/.bashrc",
+                    "/home/u/.local/bin", "/home/u/Documents", "/home/u/.config/systemd/user/x.service",
+                    "/home/u/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.lnk"] {
+            assert!(super::sensitive(Path::new(bad), home), "{bad} should be refused");
+        }
+        for ok in ["/home/u/Documents/The Witcher 3/gamesaves", "/home/u/.local/share/Steam/steamapps/compatdata/1/pfx",
+                   "/home/u/.config/unity3d/Studio/Game", "/home/u/.bashrc_saves"] {
+            assert!(!super::sensitive(Path::new(ok), home), "{ok} should be allowed");
+        }
     }
 }

@@ -138,10 +138,36 @@ fn snapshot_path(path: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// Game saves may only be restored into save folders found on this PC - scan first if needed.
+fn games_for(ids: &[String], log: &dyn Fn(String)) -> Vec<games::GameFound> {
+    if !ids.iter().any(|i| i.starts_with("game:")) {
+        return vec![];
+    }
+    let cached = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
+    if !cached.is_empty() {
+        return cached;
+    }
+    match games::scan(&sys().os, log) {
+        Ok(found) => {
+            if let Ok(mut g) = GAMES.lock() {
+                *g = found.clone();
+            }
+            found
+        }
+        Err(e) => {
+            log(format!("! {e}"));
+            vec![]
+        }
+    }
+}
+
 #[tauri::command]
-async fn restore_preview(path: String, ids: Vec<String>) -> Result<Vec<backup::AppPreview>, String> {
+async fn restore_preview(app: AppHandle, path: String, ids: Vec<String>) -> Result<Vec<backup::AppPreview>, String> {
     let snap = snapshot_path(&path)?;
-    tauri::async_runtime::spawn_blocking(move || backup::preview(&snap, &ids)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let found = games_for(&ids, &logger(&app));
+        backup::preview(&snap, &ids, &sys().os, &found)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -150,7 +176,8 @@ async fn restore(app: AppHandle, path: String, ids: Vec<String>) -> Result<usize
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log(format!("=== Restoring {} app(s) ===", ids.len()));
-        backup::restore(&snap, &ids, &log)
+        let found = games_for(&ids, &log);
+        backup::restore(&snap, &ids, &sys().os, &found, &log)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -160,7 +187,10 @@ async fn apps_scan() -> Vec<apps::CatalogEntry> {
 }
 
 fn profile_path() -> Result<PathBuf, String> {
-    Ok(backup_folder()?.join("Burrow").join("profiles").join(format!("{}.json", sys().hostname)))
+    // the computer name becomes a file name - keep only safe characters
+    let name: String = sys().hostname.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    let name = if name.trim_matches('.').is_empty() { "this-pc".to_string() } else { name };
+    Ok(backup_folder()?.join("Burrow").join("profiles").join(format!("{name}.json")))
 }
 
 #[tauri::command]
@@ -267,6 +297,9 @@ fn image_open_page(id: String) -> Result<(), String> {
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
+    if !p.is_absolute() || !p.exists() {
+        return Err("that folder doesn't exist".into());
+    }
     let dir = if p.is_dir() { p } else { p.parent().map(|x| x.to_path_buf()).ok_or("bad path")? };
     #[cfg(windows)]
     let r = std::process::Command::new("explorer").arg(&dir).spawn();
@@ -376,8 +409,18 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Only Burrow's own remotes ("burrow-<service>" / "burrow-<service>-encrypted") can be used from the page.
+fn own_remote(remote: &str) -> Result<(), String> {
+    let ok = remote.strip_prefix("burrow-").is_some_and(|r| {
+        let r = r.strip_suffix("-encrypted").unwrap_or(r);
+        !r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    });
+    if ok { Ok(()) } else { Err("unknown online backup".into()) }
+}
+
 #[tauri::command]
 fn cloud_remove(remote: String) -> Result<(), String> {
+    own_remote(&remote)?;
     cloud::remove(&remote)?;
     let mut s = load_settings();
     s.destinations.retain(|d| d.remote != remote);
@@ -386,6 +429,7 @@ fn cloud_remove(remote: String) -> Result<(), String> {
 
 #[tauri::command]
 fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
+    own_remote(&remote)?;
     let mut s = load_settings();
     s.destinations.iter_mut().filter(|d| d.remote == remote).for_each(|d| d.auto = auto);
     save_settings(&s)
@@ -393,6 +437,7 @@ fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn cloud_transfer(app: AppHandle, remote: String, up: bool) -> Result<bool, String> {
+    own_remote(&remote)?;
     let dest = backup_folder()?;
     let d = load_settings().destinations.into_iter().find(|d| d.remote == remote).ok_or("unknown destination")?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -437,4 +482,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_burrow_remotes_from_the_page() {
+        for ok in ["burrow-gdrive", "burrow-gdrive-encrypted", "burrow-b2"] {
+            assert!(super::own_remote(ok).is_ok(), "{ok}");
+        }
+        for bad in ["--config=/x", "gdrive", "burrow-", "burrow-G Drive", "burrow-x;rm", "burrow--encrypted"] {
+            assert!(super::own_remote(bad).is_err(), "{bad}");
+        }
+    }
 }

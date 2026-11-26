@@ -46,8 +46,27 @@ pub fn summary(l: &Layout) -> String {
     }).collect::<Vec<_>>().join("  |  ")
 }
 
+/// The shared file can be written from either OS (or synced), so check every value before using it.
+fn valid(l: &Layout) -> bool {
+    !l.monitors.is_empty() && l.monitors.len() <= 16 && l.monitors.iter().all(|m| {
+        ["none", "left", "right", "inverted"].contains(&m.rotation.as_str())
+            && (1..=16384).contains(&m.width) && (1..=16384).contains(&m.height)
+            && m.refresh.is_finite() && (1.0..=1000.0).contains(&m.refresh)
+            && m.x.abs() <= 100_000 && m.y.abs() <= 100_000
+            && !m.name.is_empty() && m.name.len() <= 64 && m.name.chars().all(|c| !c.is_control())
+            && m.mirror.as_ref().is_none_or(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| !c.is_control()))
+    })
+}
+
 pub fn read_layout(backup_folder: &Path) -> Option<Layout> {
-    serde_json::from_str(&std::fs::read_to_string(shared_dir(backup_folder).join("monitors.json")).ok()?).ok()
+    let l: Layout = serde_json::from_str(&std::fs::read_to_string(shared_dir(backup_folder).join("monitors.json")).ok()?).ok()?;
+    valid(&l).then_some(l)
+}
+
+const IMAGE_EXT: [&str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"];
+
+fn is_image(p: &Path) -> bool {
+    p.extension().is_some_and(|e| IMAGE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }
 
 pub fn save_layout(backup_folder: &Path, os_label: &str, log: &dyn Fn(String)) -> Result<Layout, String> {
@@ -415,7 +434,7 @@ pub fn apply(l: &Layout, log: &dyn Fn(String)) -> Result<(), String> {
 // ---------------------------------------------------------------- wallpaper
 pub fn wallpaper_file(backup_folder: &Path) -> Option<PathBuf> {
     std::fs::read_dir(shared_dir(backup_folder)).ok()?.filter_map(Result::ok).map(|e| e.path())
-        .find(|p| p.file_stem().is_some_and(|s| s == "wallpaper"))
+        .find(|p| p.file_stem().is_some_and(|s| s == "wallpaper") && is_image(p) && p.is_file())
 }
 
 fn current_wallpaper() -> Option<PathBuf> {
@@ -438,6 +457,9 @@ fn current_wallpaper() -> Option<PathBuf> {
 
 pub fn save_wallpaper(backup_folder: &Path, log: &dyn Fn(String)) -> Result<PathBuf, String> {
     let src = current_wallpaper().ok_or("couldn't find this PC's wallpaper")?;
+    if !is_image(&src) {
+        return Err("this PC's wallpaper isn't a picture Burrow can share (jpg, png, webp, bmp)".into());
+    }
     let dir = shared_dir(backup_folder);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Some(old) = wallpaper_file(backup_folder) {
@@ -539,5 +561,22 @@ mod live {
         println!("LAYOUT: {}", super::summary(&l));
         let args = super::kscreen_args(&l, &super::kscreen().unwrap(), &super::connector_names(), &|m| println!("{m}"));
         println!("WOULD RUN: kscreen-doctor {}", args.join(" "));
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    fn m(rotation: &str, w: u32, refresh: f64) -> Monitor {
+        Monitor { name: "Screen".into(), width: w, height: 1080, refresh, rotation: rotation.into(), x: 0, y: 0, primary: true, mirror: None }
+    }
+    #[test]
+    fn shared_layout_is_checked() {
+        let ok = Layout { monitors: vec![m("right", 1920, 60.0)], saved_from: "x".into() };
+        assert!(valid(&ok));
+        for bad in [m("none output.DP-1.disable", 1920, 60.0), m("none", 0, 60.0), m("none", 1920, f64::NAN), m("none", 99999, 60.0)] {
+            assert!(!valid(&Layout { monitors: vec![bad], saved_from: "x".into() }));
+        }
+        assert!(!valid(&Layout { monitors: vec![], saved_from: "x".into() }));
     }
 }

@@ -240,8 +240,11 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
 pub fn run_in_terminal(script: &str, _log: &dyn Fn(String)) -> bool {
     let done = std::env::temp_dir().join(format!("burrow-term-{}.done", std::process::id()));
     let _ = std::fs::remove_file(&done);
+    use std::os::windows::process::CommandExt;
     let full = format!("{script} & call echo %^errorlevel% > \"{}\" & echo. & pause", done.display());
-    let _ = Command::new("cmd").args(["/c", "start", "Burrow", "/wait", "cmd", "/c", &full]).status();
+    // start "<title>" /wait cmd /s /c "<command>" - the title must be quoted or start runs it as a program,
+    // and /s keeps the quotes inside <command> intact
+    let _ = Command::new("cmd").raw_arg(format!("/c start \"Burrow\" /wait cmd /s /c \"{full}\"")).status();
     let rc = std::fs::read_to_string(&done).unwrap_or_default();
     let _ = std::fs::remove_file(&done);
     rc.trim() == "0"

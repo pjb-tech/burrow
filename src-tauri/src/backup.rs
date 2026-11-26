@@ -290,6 +290,8 @@ pub struct AppPreview {
     pub changed: usize,
     pub same: usize,
     pub damaged: usize,
+    /// entries whose destination isn't a location Burrow knows for this item - never restored
+    pub blocked: usize,
     pub targets: Vec<String>,
 }
 
@@ -298,22 +300,36 @@ fn read_manifest(snap: &Path) -> Result<Manifest, String> {
     serde_json::from_str(&text).map_err(|e| format!("bad manifest: {e}"))
 }
 
-/// The stored file for a manifest entry + where it goes on this PC.
-fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str) -> Option<(PathBuf, PathBuf)> {
-    if !safe_rel(rel) {
+/// Where a snapshot entry may be restored to. The destination in a snapshot's manifest is NOT trusted
+/// (backup folders can be on shared drives, synced folders or cloud downloads): it must be one of the
+/// locations Burrow itself knows for that item on this OS - the catalog's paths, or the save folders the
+/// current game scan found.
+pub fn allowed_templates(id: &str, os: &str, games: &[GameFound]) -> Vec<String> {
+    resolve(id, os, games).map(|it| it.templates).unwrap_or_default()
+}
+
+/// The stored file for a manifest entry + where it goes on this PC. None = unsafe or not allowed.
+fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str, allowed: &[String]) -> Option<(PathBuf, PathBuf)> {
+    if !safe_rel(rel) || !allowed.contains(&rec.template) {
         return None;
     }
     let dst_root = catalog::expand(&rec.template)?;
     let stored_root = snap.join(enc(&app.id)).join(idx.to_string());
-    if rec.kind == "file" {
+    let (stored, dst) = if rec.kind == "file" {
         let name = dst_root.file_name()?.to_string_lossy().to_string();
-        return Some((stored_root.join(enc(&name)), dst_root));
+        (stored_root.join(enc(&name)), dst_root)
+    } else {
+        let decoded: PathBuf = rel.split('/').map(dec).collect();
+        (stored_root.join(rel), dst_root.join(decoded))
+    };
+    // never follow a symlink planted in the backup folder (it could pull in any file on this PC)
+    if fs::symlink_metadata(&stored).map(|m| !m.file_type().is_file()).unwrap_or(false) {
+        return None;
     }
-    let decoded: PathBuf = rel.split('/').map(dec).collect();
-    Some((stored_root.join(rel), dst_root.join(decoded)))
+    Some((stored, dst))
 }
 
-pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
+pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Result<Vec<AppPreview>, String> {
     let m = read_manifest(snap)?;
     let mut out = vec![];
     for (id, recs) in &m.apps {
@@ -322,12 +338,17 @@ pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
         }
         let Some(app) = label(id) else { continue };
         let mut p = AppPreview { id: id.clone(), name: app.name.clone(), ..Default::default() };
+        let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
+            if !allowed.contains(&rec.template) {
+                p.blocked += rec.files.len();
+                continue;
+            }
             if let Some(t) = catalog::expand(&rec.template) {
                 p.targets.push(t.to_string_lossy().into());
             }
             for (rel, want) in &rec.files {
-                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel) else { p.damaged += 1; continue };
+                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel, &allowed) else { p.damaged += 1; continue };
                 match sha256_file(&stored) {
                     Ok(h) if &h == want => {}
                     _ => { p.damaged += 1; continue }
@@ -345,7 +366,7 @@ pub fn preview(snap: &Path, ids: &[String]) -> Result<Vec<AppPreview>, String> {
 }
 
 /// Restore apps from a snapshot. What's on the PC now is copied to safety/ first; damaged files are skipped.
-pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usize, String> {
+pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: &dyn Fn(String)) -> Result<usize, String> {
     let m = read_manifest(snap)?;
     let safety = snap.parent().ok_or("bad snapshot path")?.join("safety")
         .join(crate::now("%Y-%m-%d_%H-%M-%S"));
@@ -356,9 +377,15 @@ pub fn restore(snap: &Path, ids: &[String], log: &dyn Fn(String)) -> Result<usiz
         }
         let Some(app) = label(id) else { continue };
         log(format!("• {}", app.name));
+        let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
+            if !allowed.contains(&rec.template) {
+                log(format!("    ! blocked: this backup wants to write to {}, which isn't a location Burrow knows for {} - skipped{}",
+                    rec.template, app.name, if id.starts_with("game:") { " (for games: launch the game once first, then restore)" } else { "" }));
+                continue;
+            }
             for (rel, want) in &rec.files {
-                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel) else {
+                let Some((stored, dst)) = locate(snap, &app, idx, rec, rel, &allowed) else {
                     log(format!("    ! unsafe path in the backup, skipped: {rel}"));
                     continue;
                 };
@@ -402,6 +429,47 @@ mod tests {
         }
         assert_eq!(dec("%2F"), "%2F"); // never turns into a path separator
         assert_eq!(dec("%2E%2E"), "%2E%2E"); // never ".."
+    }
+
+    /// A tampered snapshot that tries to write outside the item's known locations must be blocked.
+    #[test]
+    fn tampered_manifest_is_blocked() {
+        let snap = std::env::temp_dir().join(format!("burrow-tamper-{}", std::process::id()));
+        let target = format!("{{home}}/burrow-should-never-exist-{}.txt", std::process::id());
+        let stored = snap.join("discord").join("0");
+        fs::create_dir_all(&stored).unwrap();
+        let fname = format!("burrow-should-never-exist-{}.txt", std::process::id());
+        fs::write(stored.join(&fname), b"evil").unwrap();
+        let h = sha256_file(&stored.join(&fname)).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert(".".to_string(), h);
+        let mut apps = BTreeMap::new();
+        apps.insert("discord".to_string(), vec![EntryRecord { template: target.clone(), kind: "file".into(), files }]);
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps };
+        fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+
+        let ids = vec!["discord".to_string()];
+        let pv = preview(&snap, &ids, "linux", &[]).unwrap();
+        assert_eq!(pv[0].blocked, 1, "the bad entry must show as blocked");
+        assert_eq!(pv[0].new + pv[0].changed + pv[0].same, 0);
+        let n = restore(&snap, &ids, "linux", &[], &|_| {}).unwrap();
+        assert_eq!(n, 0, "nothing may be restored");
+        assert!(!crate::catalog::expand(&target).unwrap().exists(), "the file must not have been written");
+        fs::remove_dir_all(&snap).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_backups_are_refused() {
+        let snap = std::env::temp_dir().join(format!("burrow-link-{}", std::process::id()));
+        let stored = snap.join("discord").join("0");
+        fs::create_dir_all(&stored).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", stored.join("settings.json")).unwrap();
+        let rec = EntryRecord { template: "{config}/discord/settings.json".into(), kind: "file".into(), files: BTreeMap::new() };
+        let item = Item { id: "discord".into(), name: "Discord".into(), templates: vec![], excludes: vec![] };
+        let allowed = vec![rec.template.clone()];
+        assert!(locate(&snap, &item, 0, &rec, ".", &allowed).is_none());
+        fs::remove_dir_all(&snap).unwrap();
     }
 
     #[test]
