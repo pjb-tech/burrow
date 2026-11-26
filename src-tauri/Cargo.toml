@@ -1,6 +1,6 @@
 [package]
 name = "burrow"
-version = "0.3.1"
+version = "0.3.2"
 description = "Back up your settings and reinstall your apps on Windows and Linux"
 authors = ["Burrow contributors (AI-coded)"]
 edition = "2021"

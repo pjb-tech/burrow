@@ -244,6 +244,23 @@ document.querySelectorAll("[data-db]").forEach((b) => b.addEventListener("click"
   try { await invoke("dualboot_do", { what }); } finally { await loadDualboot(); }
 })));
 
+// ---------- update check
+$("#update-check").addEventListener("click", async () => {
+  const out = $("#update-result");
+  out.textContent = "Checking…";
+  try {
+    const u = await invoke("check_update");
+    if (u.newer) {
+      out.innerHTML = `Burrow ${esc(u.latest)} is out. <button class="link" id="update-open">Open the download page</button>`;
+      $("#update-open").onclick = () => invoke("open_release_page", { url: u.url });
+    } else {
+      out.textContent = `You have the newest version (${u.current}).`;
+    }
+  } catch (e) {
+    out.textContent = String(e);
+  }
+});
+
 // ---------- quick tweaks
 async function loadTweaks() {
   const list = await invoke("tweaks_list");

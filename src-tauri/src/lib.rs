@@ -312,6 +312,54 @@ fn open_folder(path: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------- update check
+const RELEASES_API: &str = "https://api.github.com/repos/pjb-tech/burrow/releases?per_page=10";
+const RELEASES_PAGE: &str = "https://github.com/pjb-tech/burrow/releases/";
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    current: String,
+    latest: String,
+    newer: bool,
+    url: String,
+}
+
+fn version_tuple(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect()
+}
+
+/// Asks GitHub for the newest Burrow release (pre-releases included). Only reports - never downloads.
+#[tauri::command]
+async fn check_update() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let mut resp = ureq::get(RELEASES_API).header("User-Agent", "Burrow update check")
+            .header("Accept", "application/vnd.github+json").call().map_err(|e| match e {
+                ureq::Error::StatusCode(404) => "couldn't see Burrow's releases - the repository is private until Burrow goes public".to_string(),
+                e => format!("couldn't check for updates: {e}"),
+            })?;
+        let list: serde_json::Value = serde_json::from_str(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let best = list.as_array().into_iter().flatten()
+            .filter(|r| r["draft"] != true)
+            .filter_map(|r| Some((r["tag_name"].as_str()?.to_string(), r["html_url"].as_str()?.to_string())))
+            .max_by_key(|(tag, _)| version_tuple(tag))
+            .ok_or("no releases found")?;
+        // only ever open Burrow's own release pages
+        let url = if best.1.starts_with(RELEASES_PAGE) { best.1 } else { RELEASES_PAGE.to_string() };
+        let newer = version_tuple(&best.0) > version_tuple(&current);
+        Ok(UpdateInfo { current, latest: best.0.trim_start_matches('v').to_string(), newer, url })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    if !url.starts_with(RELEASES_PAGE) || url.contains(['"', ' ', '&', '|', '^', '<', '>']) {
+        return Err("not a Burrow release page".into());
+    }
+    open_url(&url)
+}
+
 // ---------- dual-boot sharing
 #[derive(Serialize)]
 struct DualbootStatus {
@@ -490,7 +538,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, check_update, open_release_page, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");
@@ -498,6 +546,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn versions_compare() {
+        assert!(super::version_tuple("v0.3.10") > super::version_tuple("0.3.2"));
+        assert!(super::version_tuple("v1.0.0") > super::version_tuple("0.9.9"));
+        assert_eq!(super::version_tuple("v0.3.2"), super::version_tuple("0.3.2"));
+    }
+
     #[test]
     fn only_burrow_remotes_from_the_page() {
         for ok in ["burrow-gdrive", "burrow-gdrive-encrypted", "burrow-b2"] {

@@ -1,4 +1,4 @@
-# Burrow: handoff (updated 11/25/2026)
+# Burrow: handoff (paused 11/25/2026 after v0.3.2)
 
 Project: `~/Projects/burrow`, private repo https://github.com/pjb-tech/burrow, GPL-3.0-or-later, fully AI-coded
 (notice at the top of the README and as a banner in the app). Rust + Tauri v2, plain HTML/CSS/JS UI in `ui/`,
@@ -7,6 +7,8 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 ## Released
 - **v0.2.0** (pre-release): game saves. AppImage, Windows installer, portable EXE, SHA256SUMS.txt. Built in ~14 min.
 - v0.1.1: first full release (the installer was attached by hand; the workflow is fixed since).
+- **v0.3.2**: Windows fixes from VM testing (finds programs winget just installed; half-made cloud sign-ins removed; cloud
+  errors logged; UTF-8 marker on Windows logs) + a Check for updates button (sidebar; reports only).
 - **v0.3.1**: security audit fixes (restore only to known locations; tampered manifests blocked; symlinks refused; sensitive
   folders never game saves; shared layout validated; Windows sign-in terminal quoting).
 - **v0.3.0**: OS images, quick tweaks, dual-boot sharing (monitor layout + wallpaper). The Security workflow lints on Windows too.
@@ -34,11 +36,20 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
 - Not yet tested: online backup sign-in/upload (needs the user's cloud account), Syncthing, the Windows build.
 
 ## Next
-1. User tests online backups in the CachyOS VM (launch Burrow from Dolphin so pkexec/terminals work).
-2. Test the Windows build in the Windows 11 VM (`/mnt/games/VMs/windows-11.conf`).
-3. All four extras are built. Not yet tried on real hardware: Windows tweaks, Windows monitor-layout apply (needs a multi-monitor
-   Windows PC; compiles and lints in CI), dual-boot wallpaper apply on Windows.
-5. More distro-specific app lists.
+1. **Before going public:** make "Check for updates" download the new version directly from GitHub Releases (right asset for
+   the OS - AppImage / installer / portable EXE - verified against the release's SHA256SUMS.txt, then installed/swapped).
+   Until the repo is public GitHub hides its releases (API 404), so the button says so; it can only be tested once public.
+2. User tests online backups with a real account (CachyOS VM or their PC). Windows sign-in terminal is verified in the VM
+   (rclone opens Google's sign-in page); a cancelled sign-in is now cleaned up.
+3. Monitor-layout mirroring on Windows needs a real multi-monitor PC (VM has one screen); single-screen save/apply works.
+4. More distro-specific app lists (so other people can pick their distro's list).
+
+## Tested on Windows 11 (VM, v0.3.1, 11/25)
+- Quick tweaks: "No Bing" apply/undo exact (values removed again); admin tweak (telemetry) apply/undo exact. The VM has UAC
+  turned off (quickemu install), so no prompt appears there - on a normal PC the UAC prompt shows.
+- Dual-boot: shared wallpaper applied; layout saved ("QEMU Monitor" 1280x800@64) and re-applied.
+- Cloud: rclone installed via winget; sign-in terminal + browser opened; found the PATH and half-made-remote bugs (fixed in 0.3.2).
+- VM helpers live in /mnt/games/VMs/tools/ (vm.py, ps.py, winshot.sh, winclick.sh; README.txt).
 
 ## Build notes
 - Security checks before every release (standing rule): `cd src-tauri && cargo audit --deny warnings && cargo deny check
