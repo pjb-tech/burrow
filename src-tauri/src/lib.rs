@@ -22,7 +22,7 @@ static GAMES: std::sync::Mutex<Vec<games::GameFound>> = std::sync::Mutex::new(Ve
 
 /// The local time, formatted strftime-style (e.g. "%Y-%m-%d").
 pub(crate) fn now(fmt: &str) -> String {
-    jiff::Zoned::now().strftime(fmt).to_string()
+    jiff::ZonedDateTime::now().strftime(fmt).to_string()
 }
 
 fn sys() -> &'static system::SystemInfo {

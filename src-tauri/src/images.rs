@@ -123,7 +123,7 @@ pub fn resolve(id: &str) -> Result<Resolved, String> {
         }
         "popos" => {
             // newest Pop!_OS release: try Ubuntu-style versions from next year downwards
-            let yy = jiff::Zoned::now().year() as i32 % 100 + 1;
+            let yy = jiff::ZonedDateTime::now().year() as i32 % 100 + 1;
             for y in (22..=yy).rev() {
                 for m in ["10", "04"] {
                     let source = format!("https://api.pop-os.org/builds/{y}.{m}/intel?arch=amd64");

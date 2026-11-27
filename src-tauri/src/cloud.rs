@@ -99,7 +99,7 @@ pub fn obscure(secret: &str) -> String {
     use base64::Engine;
     type Ctr = ctr::Ctr128BE<aes::Aes256>;
     let mut iv = [0u8; 16];
-    getrandom::getrandom(&mut iv).expect("random IV");
+    getrandom::fill(&mut iv).expect("random IV");
     let mut buf = secret.as_bytes().to_vec();
     Ctr::new(&RCLONE_KEY.into(), &iv.into()).apply_keystream(&mut buf);
     let mut out = iv.to_vec();

@@ -472,6 +472,15 @@ mod tests {
         fs::remove_dir_all(&snap).unwrap();
     }
 
+    /// SHA-256 must match the standard test vector, so backups made by any Burrow version stay verifiable.
+    #[test]
+    fn sha256_matches_standard_vector() {
+        let f = std::env::temp_dir().join(format!("burrow-sha-{}", std::process::id()));
+        fs::write(&f, b"abc").unwrap();
+        assert_eq!(sha256_file(&f).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        fs::remove_file(&f).unwrap();
+    }
+
     #[test]
     fn rel_paths_stay_inside() {
         assert!(safe_rel("a/b.txt"));
