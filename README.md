@@ -26,6 +26,8 @@ feels like yours again in minutes.
 
 Status: **early development**, not ready for everyday use yet.
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md). Current limitations: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
 ## Supported systems
 
 | OS | Installs apps with |
