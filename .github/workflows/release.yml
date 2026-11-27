@@ -88,11 +88,47 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          path: src
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
       - name: Checksums
         run: sha256sum *.AppImage *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          # the "## [x.y.z] - date" section for this version, up to the next version or the link list
+          awk -v v="$ver" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && (/^## \[/ || /^\[[0-9]/) { exit }
+            on { print }
+          ' src/CHANGELOG.md > section.md
+          if ! grep -q '[^[:space:]]' section.md; then
+            echo "::error::CHANGELOG.md has no section for $ver - add one before releasing"
+            exit 1
+          fi
+          {
+            echo "> **Fully AI-coded app.** Every line of Burrow was written by an AI assistant. Keep your own copies of anything you can't lose."
+            echo
+            echo '- **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).'
+            echo '- **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.'
+            echo
+            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed.'
+            echo
+            echo "## What's new in $ver"
+            cat section.md
+            echo
+            echo "Full history: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md) · Current limitations: [KNOWN-ISSUES.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/KNOWN-ISSUES.md)"
+          } > notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
@@ -102,10 +138,4 @@ jobs:
             *.AppImage
             *.exe
             SHA256SUMS.txt
-          body: |
-            > **Fully AI-coded app.** Every line of Burrow was written by an AI assistant. Keep your own copies of anything you can't lose.
-
-            - **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).
-            - **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.
-
-            `SHA256SUMS.txt` lets you check the downloads weren't changed.
+          body_path: notes.md

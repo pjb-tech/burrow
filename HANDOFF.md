@@ -56,4 +56,6 @@ app catalog in `catalog/apps.toml` (compiled into the binary).
   && cargo clippy --all-targets -- -D warnings && cargo test`, plus `gitleaks git --redact .`. Reviewed exceptions:
   `src-tauri/.cargo/audit.toml` (GTK3 stack + optional chrono) - re-check them each release.
 - Local AppImage: `NO_STRIP=true cargo tauri build --bundles appimage` (linuxdeploy's strip fails on Arch).
-- Release: bump version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `ui/index.html`, then tag `vX.Y.Z`.
+- Release: bump version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `ui/index.html`, add a
+  `## [X.Y.Z] - date` section to `CHANGELOG.md` (the release job copies it onto the release page and FAILS without one),
+  move fixed items out of `KNOWN-ISSUES.md`, then tag `vX.Y.Z`.
