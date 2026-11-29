@@ -43,7 +43,7 @@ fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
 /// Package names / IDs installed on this PC, per package manager.
 struct Installed {
     native: HashSet<String>,
-    /// Arch-based: every package the configured repos offer (CachyOS has some that Arch doesn't)
+    /// every package the configured distro repos offer (see repo_packages)
     repo: HashSet<String>,
     flatpak: HashSet<String>,
     winget: HashSet<String>,
@@ -60,10 +60,28 @@ fn installed(sys: &SystemInfo) -> Installed {
     } else {
         HashSet::new()
     };
-    let repo = if has("pacman") { lines("pacman", &["-Slq"]) } else { HashSet::new() };
+    let repo = repo_packages(sys);
     let flatpak = if has("flatpak") { lines("flatpak", &["list", "--app", "--columns=application"]) } else { HashSet::new() };
     let winget = if has("winget") { winget_installed() } else { HashSet::new() };
     Installed { native, repo, flatpak, winget }
+}
+
+/// Every package name the configured distro repos offer, so a catalog package this distro (or release) doesn't ship
+/// falls back to the AUR or Flatpak instead of failing. Empty = unknown (then the catalog name is trusted).
+/// Arch: CachyOS has some packages Arch doesn't. Ubuntu: Steam is in multiverse, which may be off; Debian: Firefox
+/// is firefox-esr; Ubuntu 24.04: no fastfetch. zypper isn't checked (it also installs by "provides" names).
+fn repo_packages(sys: &SystemInfo) -> HashSet<String> {
+    let has = |m: &str| sys.managers.iter().any(|x| x == m);
+    if has("pacman") {
+        lines("pacman", &["-Slq"])
+    } else if has("apt") {
+        lines("apt-cache", &["pkgnames"])
+    } else if has("dnf") {
+        // -C: only the local metadata cache, so this never waits for a download
+        lines("dnf", &["repoquery", "-C", "-q", "--available", "--queryformat", "%{name}\n"])
+    } else {
+        HashSet::new()
+    }
 }
 
 fn winget_installed() -> HashSet<String> {
@@ -94,8 +112,8 @@ fn method_with(app: &App, sys: &SystemInfo, repo: Option<&HashSet<String>>) -> O
     }
     for (m, pkg) in [("pacman", &app.pacman), ("apt", &app.apt), ("dnf", &app.dnf), ("zypper", &app.zypper)] {
         let Some(pkg) = pkg else { continue };
-        // pacman: only if this system's repos really have it, otherwise fall through to the AUR
-        if has(m) && !(m == "pacman" && repo.is_some_and(|r| !r.is_empty() && !r.contains(pkg))) {
+        // only if this system's repos really have it, otherwise fall through to the AUR / Flatpak
+        if has(m) && !(m != "zypper" && repo.is_some_and(|r| !r.is_empty() && !r.contains(pkg))) {
             return Some(m.into());
         }
     }
@@ -172,7 +190,7 @@ fn shq(s: &str) -> String {
 /// password), AUR packages in a terminal window so the AUR helper can ask for the password there.
 /// Windows: winget, one app at a time.
 pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize {
-    let repo = if sys.managers.iter().any(|m| m == "pacman") { lines("pacman", &["-Slq"]) } else { HashSet::new() };
+    let repo = repo_packages(sys);
     let apps: Vec<(App, String)> = ids.iter().filter_map(|id| catalog::find(id))
         .filter_map(|a| method_with(&a, sys, Some(&repo)).map(|m| (a, m))).collect();
     let mut ok = 0;
@@ -289,5 +307,28 @@ pub fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
             return rc.trim() == "0";
         }
         std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sys(managers: &[&str]) -> SystemInfo {
+        SystemInfo { os: "linux".into(), managers: managers.iter().map(|m| m.to_string()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn missing_distro_packages_fall_back_to_flatpak() {
+        let firefox = catalog::find("firefox").unwrap();
+        let repo: HashSet<String> = ["firefox-esr".to_string()].into();
+        // Debian: no "firefox" package -> Flathub
+        assert_eq!(method_with(&firefox, &sys(&["apt", "flatpak"]), Some(&repo)).as_deref(), Some("flatpak"));
+        // repos unknown (empty) -> trust the catalog
+        assert_eq!(method_with(&firefox, &sys(&["apt", "flatpak"]), Some(&HashSet::new())).as_deref(), Some("apt"));
+        let repo: HashSet<String> = ["firefox".to_string()].into();
+        assert_eq!(method_with(&firefox, &sys(&["dnf", "flatpak"]), Some(&repo)).as_deref(), Some("dnf"));
+        // zypper isn't filtered (it installs by provides names)
+        assert_eq!(method_with(&firefox, &sys(&["zypper"]), Some(&repo)).as_deref(), Some("zypper"));
     }
 }

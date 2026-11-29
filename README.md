@@ -24,6 +24,11 @@ feels like yours again in minutes.
   another PC, even across operating systems. It uses winget on Windows, and pacman/AUR, dnf, apt, zypper or
   Flatpak on Linux.
 
+| | |
+|---|---|
+| ![Home page](docs/screenshots/home.png) | ![Apps page](docs/screenshots/apps.png) |
+| ![Quick tweaks page](docs/screenshots/tweaks.png) | ![OS images page](docs/screenshots/images.png) |
+
 Status: **early development**, not ready for everyday use yet.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md). Current limitations: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
@@ -47,6 +52,19 @@ Reporting a security problem: [SECURITY.md](SECURITY.md). Building, checks and r
   commands.
 - Every backed-up file is recorded with its SHA-256, so a changed or damaged backup is detected before it's
   restored.
+
+## What Burrow connects to
+
+Burrow has no accounts, ads, analytics or telemetry. It only goes online for these things:
+
+| When | Where |
+|---|---|
+| You click **Check for updates** or **Update now** | GitHub (`api.github.com`, Burrow's release downloads) |
+| Game saves are scanned (the save database is refreshed at most once a week) | `raw.githubusercontent.com` (the Ludusavi manifest) |
+| You open **OS images** or download one | The project's own site: Fedora, Nobara, CachyOS, Arch mirrors, Bazzite, Pop!_OS |
+| You install apps | Your package manager's usual servers (winget, your distro's repositories, the AUR, Flathub) |
+| You set up or use **online backups** | The cloud service you chose, through rclone |
+| You use **Syncthing** | Syncthing itself, between your own devices |
 
 ## Building from source
 

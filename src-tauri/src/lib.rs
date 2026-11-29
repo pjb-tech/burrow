@@ -372,6 +372,21 @@ fn open_release_page(url: String) -> Result<(), String> {
     open_url(&url)
 }
 
+/// Opens the third-party license notices (embedded at build time) in the default browser.
+#[tauri::command]
+fn open_licenses() -> Result<(), String> {
+    const HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/licenses.html"));
+    let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("burrow");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("third-party-licenses.html");
+    std::fs::write(&file, HTML).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(&file).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(&file).env_remove("LD_LIBRARY_PATH").spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 // ---------- dual-boot sharing
 #[derive(Serialize)]
 struct DualbootStatus {
@@ -551,7 +566,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, check_update, update_install, update_restart, open_release_page, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

@@ -228,6 +228,7 @@ function human(n) {
 
 // ---------- dual-boot
 async function loadDualboot() {
+  $("#db-note").hidden = !(SYS && SYS.os === "linux" && !/KDE/i.test(SYS.desktop || ""));
   try {
     const st = await invoke("dualboot_status");
     $("#db-layout").innerHTML = st.layout ? `<b>${esc(st.layout)}</b><br><span class="note">saved from ${esc(st.saved_from)}</span>` : "No shared layout saved yet.";
@@ -245,6 +246,8 @@ document.querySelectorAll("[data-db]").forEach((b) => b.addEventListener("click"
 })));
 
 // ---------- update check
+$("#licenses").addEventListener("click", () => invoke("open_licenses").catch((e) => ($("#update-result").textContent = String(e))));
+
 async function runUpdate(out) {
   out.textContent = "Downloading…";
   setBusy(true);

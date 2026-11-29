@@ -19,7 +19,9 @@ Found something else? Open an issue.
 
 ## Apps
 - **The catalog is small** (28 apps) and strongest on Arch-based systems. On other distros, apps without a distro package
-  fall back to Flatpak or show "not available here". Per-distro app lists are planned.
+  fall back to Flatpak or show "not available here" (checked against each distro's repositories). Tested on CachyOS
+  and Windows 11; Fedora, Ubuntu and Debian package names were checked against their official package lists, but
+  Burrow hasn't been run there yet. Per-distro app lists are planned.
 - **AUR apps open a terminal**, because the AUR helper asks for your password there. Distro packages use your desktop's
   password prompt instead.
 

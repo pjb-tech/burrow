@@ -18,8 +18,31 @@ jobs:
   security:
     uses: ./.github/workflows/security.yml
 
-  build:
+  licenses:
     needs: security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Third-party license notices (cargo-about prebuilt release, SHA-256 checked)
+        run: |
+          set -euo pipefail
+          V=0.9.3
+          f="cargo-about-${V}-x86_64-unknown-linux-musl"
+          curl -fsSL -o about.tgz "https://github.com/EmbarkStudios/cargo-about/releases/download/${V}/${f}.tar.gz"
+          echo "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  about.tgz" | sha256sum -c -
+          tar xzf about.tgz
+          cd src-tauri
+          # --fail: stop if any dependency's license isn't on the accepted list in about.toml
+          "../${f}/cargo-about" generate --fail about.hbs -o THIRD-PARTY-LICENSES.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: src-tauri/THIRD-PARTY-LICENSES.html
+
+  build:
+    needs: [security, licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +60,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: src-tauri
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -98,7 +125,7 @@ jobs:
         with:
           merge-multiple: true
       - name: Checksums
-        run: sha256sum *.AppImage *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: sha256sum *.AppImage *.exe THIRD-PARTY-LICENSES.html > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Release notes from CHANGELOG.md
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -121,7 +148,7 @@ jobs:
             echo '- **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).'
             echo '- **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.'
             echo
-            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed.'
+            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed. `THIRD-PARTY-LICENSES.html` lists the open-source libraries inside Burrow and their licenses (also under Licenses in the app).'
             echo
             echo "## What's new in $ver"
             cat section.md
@@ -137,5 +164,6 @@ jobs:
           files: |
             *.AppImage
             *.exe
+            THIRD-PARTY-LICENSES.html
             SHA256SUMS.txt
           body_path: notes.md

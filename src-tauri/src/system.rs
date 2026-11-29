@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct SystemInfo {
     /// "linux" or "windows"
     pub os: String,

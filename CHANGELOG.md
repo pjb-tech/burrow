@@ -11,7 +11,22 @@ Dates are the release dates. Version numbers follow [Semantic Versioning](https:
   the release's `SHA256SUMS.txt`, and only then puts it in place: the AppImage and the portable EXE are replaced (then
   "Restart Burrow"), and an installed copy runs the new installer. Only Burrow's own release downloads are accepted.
   Copies built from source or installed another way still get the release page.
+- **Licenses** link in the sidebar: the license notices of every open-source library inside Burrow, generated with
+  `cargo-about` for each release (the release fails if a library's license isn't on the accepted list). Each release
+  also includes `THIRD-PARTY-LICENSES.html`.
 - `SECURITY.md` (private vulnerability reports), `CONTRIBUTING.md` (checks and release steps) and issue templates.
+- README: screenshots and a "What Burrow connects to" section.
+
+### Changed
+- Apps: on Debian/Ubuntu (apt) and Fedora (dnf), Burrow checks that the distro really offers a package before using it,
+  as it already did on Arch; otherwise it falls back to Flatpak. A check of the catalog against Fedora 44/45, Ubuntu
+  24.04/26.04, Debian 13 and openSUSE Tumbleweed found Firefox missing on Debian (it ships `firefox-esr`), Steam on
+  Ubuntu (it's in the optional multiverse repository), Lutris on Ubuntu, and fastfetch on Ubuntu 24.04. These now come from
+  Flathub.
+- Dual-boot: on a Linux desktop other than KDE Plasma, the page says up front that layouts and wallpapers need Plasma.
+
+### Fixed
+- The sidebar no longer leaves faint marks next to pages you visited before (WebKitGTK didn't repaint them).
 
 ## [0.3.2] - 2026-11-25
 

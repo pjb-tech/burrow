@@ -2,3 +2,4 @@
 /src-tauri/gen/
 *.AppImage
 /HANDOFF.md
+/src-tauri/THIRD-PARTY-LICENSES.html
