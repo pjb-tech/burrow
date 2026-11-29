@@ -4,6 +4,15 @@ All notable changes to Burrow. Burrow is **fully AI-coded** (see the README).
 Dates are the release dates. Version numbers follow [Semantic Versioning](https://semver.org/); while Burrow is below
 1.0, any release may change how things work. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current limitations.
 
+## [Unreleased]
+
+### Changed
+- **Proton Drive now uses Proton's official Proton Drive CLI** instead of rclone. Burrow downloads it from proton.me
+  (checked against the SHA-512 on Proton's page) and you sign in through your browser. Proton encrypts end to end, so no
+  extra passphrase is needed. Snapshots that are already in Proton Drive are skipped, as Proton asks for regular
+  uploads. If you're already signed in to the CLI on this PC, Burrow uses that sign-in, and removing Proton Drive in Burrow
+  never signs you out. Proton Drive no longer needs rclone.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

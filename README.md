@@ -13,8 +13,9 @@ feels like yours again in minutes.
 - **Game saves**: finds the saves of thousands of games, including Steam/Proton games on Linux, using the
   [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) (MIT, built from
   [PCGamingWiki](https://www.pcgamingwiki.com) data), and backs them up like any other settings.
-- **Online backups**: Google Drive, Proton Drive, OneDrive, Dropbox, pCloud, MEGA, Nextcloud/WebDAV, Backblaze B2 and S3,
-  through rclone, encrypted with your own passphrase before upload (on by default). Uploads only ever copy.
+- **Online backups**: Proton Drive through Proton's official CLI (end-to-end encrypted by Proton), and Google Drive,
+  OneDrive, Dropbox, pCloud, MEGA, Nextcloud/WebDAV, Backblaze B2 and S3 through rclone, encrypted with your own
+  passphrase before upload (on by default). Uploads only ever copy.
 - **OS images**: the newest Fedora KDE, Nobara KDE, CachyOS, Arch, Bazzite and Pop!_OS images, checked against each project's
   published SHA-256 (both checksums are shown).
 - **Quick tweaks**: one-click Windows and KDE Plasma tweaks (no ads, raw mouse, instant animations...). Your old settings are
@@ -63,7 +64,7 @@ Burrow has no accounts, ads, analytics or telemetry. It only goes online for the
 | Game saves are scanned (the save database is refreshed at most once a week) | `raw.githubusercontent.com` (the Ludusavi manifest) |
 | You open **OS images** or download one | The project's own site: Fedora, Nobara, CachyOS, Arch mirrors, Bazzite, Pop!_OS |
 | You install apps | Your package manager's usual servers (winget, your distro's repositories, the AUR, Flathub) |
-| You set up or use **online backups** | The cloud service you chose, through rclone |
+| You set up or use **online backups** | The cloud service you chose, through rclone or Proton's CLI (downloaded from `proton.me` when you add Proton Drive) |
 | You use **Syncthing** | Syncthing itself, between your own devices |
 
 ## Building from source

@@ -39,7 +39,9 @@ Found something else? Open an issue.
 ## Online backups and Syncthing
 - **Online backups haven't been tested end to end with a real account yet.** Sign-in, encryption setup and the upload
   commands are in place, and the Windows sign-in window was checked up to Google's sign-in page.
-- **Proton Drive support in rclone is marked beta** by the rclone project.
+- **Proton Drive uses Proton's official CLI, which is still version 0.x**, so Proton may change how it works. Burrow
+  downloads it from proton.me (checked against Proton's SHA-512) on x64 PCs. Removing Proton Drive in Burrow doesn't sign
+  you out of the CLI, because other apps on the PC may use the same sign-in.
 - **Syncthing pairing is manual.** Burrow installs and opens Syncthing; linking your PCs happens in Syncthing itself.
 
 ## Quick tweaks

@@ -445,7 +445,7 @@ async fn tweak_set(app: AppHandle, id: String, undo: bool) -> Result<(), String>
     }).await.map_err(|e| e.to_string())?
 }
 
-// ---------- online backups (rclone)
+// ---------- online backups (Proton Drive CLI, rclone)
 #[derive(Serialize)]
 struct CloudStatus {
     rclone: bool,
@@ -457,8 +457,9 @@ struct CloudStatus {
 fn cloud_status() -> CloudStatus {
     let have = cloud::rclone().is_some();
     let remotes = if have { cloud::remotes() } else { vec![] };
-    // forget destinations whose rclone remote was removed outside Burrow
-    let dests = load_settings().destinations.into_iter().filter(|d| !have || remotes.contains(&d.remote)).collect();
+    // forget destinations whose rclone remote was removed outside Burrow (Proton Drive doesn't use rclone)
+    let dests = load_settings().destinations.into_iter()
+        .filter(|d| d.remote == cloud::proton::REMOTE || !have || remotes.contains(&d.remote)).collect();
     CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests }
 }
 
@@ -467,6 +468,12 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
     let p = cloud::PROVIDERS.iter().find(|p| p.id == provider).ok_or("unknown service")?.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
+        if p.id == "proton" {
+            return add_proton(&log);
+        }
+        if cloud::rclone().is_none() {
+            return Err("install rclone first (button above)".into());
+        }
         let base = format!("burrow-{}", p.id);
         if cloud::remotes().contains(&base) && !cloud::usable(&base) {
             log(format!("- the saved {} sign-in doesn't work (unfinished or expired) - signing in again", p.name));
@@ -496,6 +503,36 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Proton Drive through Proton's official CLI: install it if needed, sign in through the browser if needed.
+fn add_proton(log: &dyn Fn(String)) -> Result<cloud::Destination, String> {
+    let fail = |msg: String| { log(format!("! {msg}")); Err(msg) };
+    if cloud::proton::exe().is_none() {
+        if let Err(e) = cloud::proton::install(log) {
+            return fail(e);
+        }
+    }
+    if cloud::proton::signed_in() {
+        log("- already signed in to Proton Drive on this PC".into());
+    } else {
+        log("• Signing in to Proton Drive - a terminal window opens and your browser shows Proton's sign-in (2FA is handled by Proton). Burrow never sees your password.".into());
+        let cmd = cloud::proton::signin_command().ok_or("the Proton Drive CLI isn't installed")?;
+        if !apps::run_in_terminal(&cmd, log) || !cloud::proton::signed_in() {
+            return fail("Proton Drive wasn't set up (the sign-in didn't finish)".into());
+        }
+    }
+    // older Burrow versions used rclone for Proton Drive; that entry isn't needed any more
+    if cloud::rclone().is_some() && cloud::remotes().iter().any(|r| r.starts_with("burrow-proton")) {
+        let _ = cloud::remove("burrow-proton");
+    }
+    let d = cloud::Destination { remote: cloud::proton::REMOTE.into(), provider: "Proton Drive".into(), encrypted: true, auto: true };
+    let mut s = load_settings();
+    s.destinations.retain(|x| !x.remote.starts_with("burrow-proton"));
+    s.destinations.push(d.clone());
+    save_settings(&s)?;
+    log("+ Proton Drive added (end-to-end encrypted by Proton) - new backups upload there automatically".into());
+    Ok(d)
+}
+
 /// Only Burrow's own remotes ("burrow-<service>" / "burrow-<service>-encrypted") can be used from the page.
 fn own_remote(remote: &str) -> Result<(), String> {
     let ok = remote.strip_prefix("burrow-").is_some_and(|r| {
@@ -508,7 +545,10 @@ fn own_remote(remote: &str) -> Result<(), String> {
 #[tauri::command]
 fn cloud_remove(remote: String) -> Result<(), String> {
     own_remote(&remote)?;
-    cloud::remove(&remote)?;
+    // Proton Drive: only forget it here - signing out would also sign out other apps using Proton's CLI
+    if remote != cloud::proton::REMOTE {
+        cloud::remove(&remote)?;
+    }
     let mut s = load_settings();
     s.destinations.retain(|d| d.remote != remote);
     save_settings(&s)

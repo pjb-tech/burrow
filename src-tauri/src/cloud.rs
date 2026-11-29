@@ -1,6 +1,7 @@
-//! Online backups through rclone. Burrow keeps its OWN rclone config file (separate from any rclone
-//! setup the user has), never sees cloud passwords (sign-in happens in the browser or in rclone's own
-//! prompts in a terminal), and only ever COPIES to the cloud - deleting locally never deletes there.
+//! Online backups. Proton Drive goes through Proton's official Proton Drive CLI; every other service goes through
+//! rclone, with Burrow's OWN rclone config file (separate from any rclone setup the user has). Burrow never sees cloud
+//! passwords (sign-in happens in the browser or in the tool's own prompts in a terminal), and only ever COPIES to the
+//! cloud - deleting locally never deletes there.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,8 @@ pub struct Provider {
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "gdrive", name: "Google Drive", kind: "drive", browser: true,
         hint: "Signs in through your browser. Burrow can only see files it created there." },
-    Provider { id: "proton", name: "Proton Drive", kind: "protondrive", browser: false,
-        hint: "rclone asks for your Proton username, password and 2FA code in the terminal (Proton support in rclone is still marked beta)." },
+    Provider { id: "proton", name: "Proton Drive", kind: "proton-cli", browser: true,
+        hint: "Uses Proton's official Proton Drive CLI and signs in through your browser. Proton encrypts everything end to end." },
     Provider { id: "onedrive", name: "OneDrive", kind: "onedrive", browser: true,
         hint: "Signs in through your browser; then pick 'OneDrive Personal' when asked." },
     Provider { id: "dropbox", name: "Dropbox", kind: "dropbox", browser: true, hint: "Signs in through your browser." },
@@ -172,27 +173,216 @@ fn target(d: &Destination) -> String {
     if d.encrypted { format!("{}:", d.remote) } else { format!("{}:Burrow", d.remote) }
 }
 
+/// Run a command and log its output (stdout and stderr) line by line; true if it succeeded.
 fn stream(mut c: Command, log: &dyn Fn(String)) -> bool {
     use std::io::{BufRead, BufReader};
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let Ok(mut child) = c.spawn() else {
-        log("! couldn't start rclone".into());
+        log("! couldn't start the upload tool".into());
         return false;
     };
-    // rclone prints progress on stderr
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        let tx = tx.clone();
+        readers.push(std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| { let _ = tx.send(l); })));
+    }
     if let Some(err) = child.stderr.take() {
-        for line in BufReader::new(err).lines().map_while(Result::ok) {
-            let l = line.trim();
-            if !l.is_empty() {
-                log(format!("    {l}"));
-            }
+        let tx = tx.clone();
+        readers.push(std::thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| { let _ = tx.send(l); })));
+    }
+    drop(tx);
+    for line in rx {
+        let l = line.trim();
+        if !l.is_empty() {
+            log(format!("    {l}"));
         }
     }
+    readers.into_iter().for_each(|r| { let _ = r.join(); });
     child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Proton Drive through Proton's official CLI (https://proton.me/support/drive-cli). Proton encrypts end to end, so
+/// Burrow adds no encryption layer. The CLI keeps its sign-in in the system keyring (shared by every copy of the CLI
+/// on this PC), so Burrow never signs out - that would sign out other apps using it too.
+pub mod proton {
+    use super::stream;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    /// The destination name Burrow stores for Proton Drive.
+    pub const REMOTE: &str = "burrow-proton";
+    const INDEX: &str = "https://proton.me/download/drive/cli/index.html";
+    const ROOT: &str = "/my-files/Burrow";
+
+    fn exe_name() -> &'static str {
+        if cfg!(windows) { "proton-drive.exe" } else { "proton-drive" }
+    }
+
+    fn tools_dir() -> PathBuf {
+        dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("bin")
+    }
+
+    /// Burrow's own copy, else one already on PATH.
+    pub fn exe() -> Option<PathBuf> {
+        let mine = tools_dir().join(exe_name());
+        if mine.is_file() {
+            return Some(mine);
+        }
+        crate::system::on_path("proton-drive").then(|| PathBuf::from("proton-drive"))
+    }
+
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    fn cmd(exe: &Path) -> Command {
+        let mut c = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c
+    }
+
+    /// The download for this PC and its SHA-512, read from Proton's download page.
+    pub(crate) fn find_download(page: &str) -> Option<(String, String, String)> {
+        let plat = if cfg!(windows) { "windows-x64" } else { "linux-x64" };
+        let re = regex_lite::Regex::new(&format!(
+            r"https://proton\.me/download/drive/cli/([0-9]+(?:\.[0-9]+)*)/{plat}/{}",
+            regex_lite::escape(exe_name())
+        )).ok()?;
+        let m = re.captures(page)?;
+        let whole = m.get(0)?;
+        // the musl build's URL also contains "linux-x64"... only an exact path segment counts
+        if page[whole.end()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
+        let sha = regex_lite::Regex::new(r"\b[0-9a-f]{128}\b").ok()?.find(&page[whole.end()..])?.as_str().to_string();
+        Some((whole.as_str().to_string(), m[1].to_string(), sha))
+    }
+
+    /// Download Proton's CLI from proton.me and check it against the SHA-512 Proton lists for it.
+    pub fn install(log: &dyn Fn(String)) -> Result<(), String> {
+        use sha2::{Digest, Sha512};
+        if !cfg!(target_arch = "x86_64") {
+            return Err("Burrow installs the Proton Drive CLI on x64 PCs only - install it from proton.me yourself".into());
+        }
+        log("- Getting Proton's official Proton Drive CLI from proton.me".into());
+        let get = |url: &str, limit: u64| -> Result<Vec<u8>, String> {
+            let mut r = ureq::get(url).header("User-Agent", "Burrow").call().map_err(|e| format!("couldn't reach proton.me: {e}"))?;
+            r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| e.to_string())
+        };
+        let page = String::from_utf8_lossy(&get(INDEX, 4 << 20)?).to_string();
+        let (url, version, want) = find_download(&page).ok_or("couldn't find the Proton Drive CLI for this PC (and its SHA-512) on proton.me")?;
+        let data = get(&url, 400 << 20)?;
+        let got = hex::encode(Sha512::digest(&data));
+        if got != want {
+            return Err("the download doesn't match the SHA-512 on Proton's page - not installing".into());
+        }
+        let dir = tools_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!("{}.new", exe_name()));
+        std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, dir.join(exe_name())).map_err(|e| e.to_string())?;
+        log(format!("+ Proton Drive CLI {version} installed (SHA-512 matches Proton's page)"));
+        Ok(())
+    }
+
+    /// Signed in and reachable (listing the top folder works).
+    pub fn signed_in() -> bool {
+        exe().is_some_and(|e| cmd(&e).args(["filesystem", "list", "/my-files"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+    }
+
+    /// The terminal command for Proton's browser sign-in.
+    pub fn signin_command() -> Option<String> {
+        exe().map(|e| format!("{} auth login", super::shq(&e.to_string_lossy())))
+    }
+
+    fn create_folder(e: &Path, parent: &str, name: &str) {
+        // fails harmlessly when it already exists
+        let _ = cmd(e).args(["filesystem", "create-folder", parent, name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+
+    /// What to upload: each PC's snapshot folders (never changed once made - existing ones are skipped, as Proton asks
+    /// for heavy use) and the small profiles/shared folders (replaced, since they change). Safety copies stay local.
+    pub(crate) fn plan(burrow: &Path) -> (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
+        let mut hosts = Vec::new();
+        let mut small = Vec::new();
+        for entry in std::fs::read_dir(burrow).into_iter().flatten().flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !p.is_dir() || entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            if name == "profiles" || name == "shared" {
+                small.push(p);
+                continue;
+            }
+            let snaps: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten()
+                .filter(|s| s.file_name() != "safety" && s.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|s| s.path()).collect();
+            if !snaps.is_empty() {
+                hosts.push((name, snaps));
+            }
+        }
+        hosts.sort();
+        small.sort();
+        (hosts, small)
+    }
+
+    pub fn upload(local_root: &Path, log: &dyn Fn(String)) -> bool {
+        log("• Uploading to Proton Drive (end-to-end encrypted by Proton)".into());
+        let Some(e) = exe() else {
+            log("! the Proton Drive CLI isn't installed - add Proton Drive again".into());
+            return false;
+        };
+        if !signed_in() {
+            log("! Proton Drive: not signed in (or offline) - add Proton Drive again to sign in".into());
+            return false;
+        }
+        let (hosts, small) = plan(&local_root.join("Burrow"));
+        create_folder(&e, "/my-files", "Burrow");
+        let mut ok = true;
+        for (host, snaps) in &hosts {
+            create_folder(&e, ROOT, host);
+            let mut c = cmd(&e);
+            c.args(["filesystem", "upload", "-f", "skip", "-d", "merge"]).args(snaps).arg(format!("{ROOT}/{host}"));
+            ok &= stream(c, log);
+        }
+        if !small.is_empty() {
+            let mut c = cmd(&e);
+            c.args(["filesystem", "upload", "-f", "replace", "-d", "merge"]).args(&small).arg(ROOT);
+            ok &= stream(c, log);
+        }
+        log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
+        ok
+    }
+
+    /// Copy everything from Proton Drive into the local backup folder; files you already have are kept.
+    pub fn download(local_root: &Path, log: &dyn Fn(String)) -> bool {
+        log("• Downloading from Proton Drive".into());
+        let Some(e) = exe() else {
+            log("! the Proton Drive CLI isn't installed - add Proton Drive again".into());
+            return false;
+        };
+        let mut c = cmd(&e);
+        c.args(["filesystem", "download", "-f", "skip", "-d", "merge", ROOT]).arg(local_root);
+        let ok = stream(c, log);
+        log(if ok { "    + downloaded - the snapshots are in the Restore list now".into() } else { "    ! download failed - see above".into() });
+        ok
+    }
 }
 
 /// Copy the local Burrow folder up. Never deletes anything in the cloud.
 pub fn upload(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> bool {
+    if d.remote == proton::REMOTE {
+        return proton::upload(local_root, log);
+    }
     log(format!("• Uploading to {} ({})", d.provider, if d.encrypted { "encrypted" } else { "not encrypted" }));
     let mut c = rc();
     c.args(["copy", &local_root.join("Burrow").to_string_lossy(), &target(d), "--stats-one-line", "--stats", "5s",
@@ -204,6 +394,9 @@ pub fn upload(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> bool 
 
 /// Copy snapshots and profiles from the cloud into the local backup folder (merging).
 pub fn download(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> bool {
+    if d.remote == proton::REMOTE {
+        return proton::download(local_root, log);
+    }
     log(format!("• Downloading from {}", d.provider));
     let mut c = rc();
     c.args(["copy", &target(d), &local_root.join("Burrow").to_string_lossy(), "--stats-one-line", "--stats", "5s", "-v"]);
@@ -215,6 +408,44 @@ pub fn download(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proton_download_and_checksum_from_the_page() {
+        let plat = if cfg!(windows) { "windows-x64" } else { "linux-x64" };
+        let name = if cfg!(windows) { "proton-drive.exe" } else { "proton-drive" };
+        let sha = "ab".repeat(64);
+        let page = format!("<td><a href=\"https://proton.me/download/drive/cli/0.9.0/{plat}-musl/{name}\">x</a></td><td>{}</td>\
+            <td><a href=\"https://proton.me/download/drive/cli/0.9.0/{plat}/{name}\">x</a></td><td>{sha}</td>", "cd".repeat(64));
+        let (url, ver, got) = proton::find_download(&page).unwrap();
+        assert_eq!(url, format!("https://proton.me/download/drive/cli/0.9.0/{plat}/{name}"));
+        assert_eq!((ver.as_str(), got.as_str()), ("0.9.0", sha.as_str()));
+        // another host is never used
+        assert!(proton::find_download(&page.replace("https://proton.me", "https://evil.example")).is_none());
+    }
+
+    /// Reads Proton's real download page (network). Run with: cargo test -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_proton_download_page() {
+        let mut r = ureq::get("https://proton.me/download/drive/cli/index.html").call().unwrap();
+        let page = r.body_mut().read_to_string().unwrap();
+        let (url, ver, sha) = proton::find_download(&page).expect("found on the page");
+        println!("{ver} {url} {}", &sha[..16]);
+    }
+
+    #[test]
+    fn proton_upload_plan_skips_safety_copies() {
+        let t = std::env::temp_dir().join(format!("burrow-plan-{}", std::process::id()));
+        for d in ["pc (linux)/2026-11-29 0400", "pc (linux)/safety/x", "profiles", "shared"] {
+            std::fs::create_dir_all(t.join(d)).unwrap();
+        }
+        let (hosts, small) = proton::plan(&t);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].0, "pc (linux)");
+        assert_eq!(hosts[0].1, vec![t.join("pc (linux)/2026-11-29 0400")]);
+        assert_eq!(small, vec![t.join("profiles"), t.join("shared")]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn obscure_decodes_back() {
