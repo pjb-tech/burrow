@@ -554,6 +554,13 @@ fn cloud_remove(remote: String) -> Result<(), String> {
     save_settings(&s)
 }
 
+/// Live connection check for one online backup: connected or not, and to which account.
+#[tauri::command]
+async fn cloud_check(remote: String) -> Result<cloud::Account, String> {
+    own_remote(&remote)?;
+    tauri::async_runtime::spawn_blocking(move || cloud::check(&remote)).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
     own_remote(&remote)?;
@@ -606,7 +613,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");

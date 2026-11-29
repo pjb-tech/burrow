@@ -4,6 +4,16 @@ All notable changes to Burrow. Burrow is **fully AI-coded** (see the README).
 Dates are the release dates. Version numbers follow [Semantic Versioning](https://semver.org/); while Burrow is below
 1.0, any release may change how things work. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current limitations.
 
+## [0.4.2] - 2026-11-29
+
+### Added
+- **Connection check for online backups**: each one is checked live when you open Backups and shows "Connected as" the
+  signed-in account (an email or login where the service tells, otherwise the server), or why it isn't connected.
+  Passwords, tokens and keys are never shown.
+
+### Fixed
+- The "upload new backups automatically" checkbox sits on the same line as its label.
+
 ## [0.4.1] - 2026-11-29
 
 ### Changed
@@ -141,6 +151,7 @@ Initial pre-release.
   everything a restore replaces.
 - Releases: Linux AppImage, Windows installer and portable Windows EXE, with `SHA256SUMS.txt`.
 
+[0.4.2]: https://github.com/pjb-tech/burrow/releases/tag/v0.4.2
 [0.4.1]: https://github.com/pjb-tech/burrow/releases/tag/v0.4.1
 [0.4.0]: https://github.com/pjb-tech/burrow/releases/tag/v0.4.0
 [0.3.2]: https://github.com/pjb-tech/burrow/releases/tag/v0.3.2

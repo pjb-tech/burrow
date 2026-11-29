@@ -147,6 +147,131 @@ pub fn usable(remote: &str) -> bool {
     }
 }
 
+/// Run a command with a time limit; its output if it succeeded.
+fn output_within(mut c: Command, secs: u64) -> Option<String> {
+    use std::io::Read;
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let text = reader.join().ok()?;
+                return status.success().then_some(text);
+            }
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(200)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// The result of a live connection check, shown next to each online backup.
+#[derive(Serialize, Debug)]
+pub struct Account {
+    pub connected: bool,
+    /// who is signed in (an email, login or server), when the service tells
+    pub account: Option<String>,
+    /// why it isn't connected
+    pub detail: String,
+}
+
+impl Account {
+    fn down(detail: &str) -> Self {
+        Account { connected: false, account: None, detail: detail.into() }
+    }
+}
+
+/// The signed-in account in a service's JSON: an email first (Proton's "ownedBy", rclone's "Email"), else a login.
+pub(crate) fn account_from_json(v: &serde_json::Value) -> Option<String> {
+    fn email(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(e) = m.get("ownedBy").and_then(|o| o.get("email")).and_then(|e| e.as_str()) {
+                    return Some(e.to_string());
+                }
+                for (k, val) in m {
+                    if k.eq_ignore_ascii_case("email") {
+                        if let Some(e) = val.as_str().filter(|e| e.contains('@')) {
+                            return Some(e.to_string());
+                        }
+                    }
+                }
+                m.values().find_map(email)
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(email),
+            _ => None,
+        }
+    }
+    fn login(v: &serde_json::Value) -> Option<String> {
+        let m = v.as_object()?;
+        ["login", "username", "user", "displayname", "name"].iter().find_map(|want| {
+            m.iter().find(|(k, _)| k.eq_ignore_ascii_case(want)).and_then(|(_, v)| v.as_str()).filter(|s| !s.is_empty()).map(String::from)
+        })
+    }
+    email(v).or_else(|| login(v))
+}
+
+/// Parse a JSON object, a JSON array, or one JSON value per line (the Proton CLI prints lists that way).
+fn parse_json_loose(text: &str) -> Vec<serde_json::Value> {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        return vec![v];
+    }
+    text.lines().filter_map(|l| serde_json::from_str(l.trim().trim_end_matches(',')).ok()).collect()
+}
+
+/// Who's signed in, from the remote's config - only these harmless fields, never passwords, tokens or keys.
+pub(crate) fn account_from_config(conf_text: &str) -> Option<String> {
+    let mut f = std::collections::HashMap::new();
+    for line in conf_text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            f.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    let get = |k: &str| f.get(k).filter(|v| !v.is_empty()).cloned();
+    match (get("user"), get("url")) {
+        (Some(u), Some(url)) => Some(format!("{u} at {url}")),
+        (Some(u), None) => Some(u),
+        (None, Some(url)) => Some(url),
+        _ => match (get("provider"), get("endpoint").or_else(|| get("region"))) {
+            (Some(p), Some(e)) => Some(format!("{p} ({e})")),
+            (Some(p), None) => Some(p),
+            _ => None,
+        },
+    }
+}
+
+/// Live check: is this online backup really connected, and to which account?
+pub fn check(remote: &str) -> Account {
+    if remote == proton::REMOTE {
+        return proton::check();
+    }
+    if rclone().is_none() {
+        return Account::down("rclone isn't installed");
+    }
+    let base = remote.trim_end_matches("-encrypted");
+    // userinfo asks the service itself, so success also proves the sign-in works
+    let mut c = rc();
+    c.args(["config", "userinfo", &format!("{base}:"), "--json"]);
+    if let Some(text) = output_within(c, 45) {
+        let account = parse_json_loose(&text).iter().find_map(account_from_json);
+        return Account { connected: true, account, detail: String::new() };
+    }
+    // some services (S3, B2, WebDAV...) have no user info: check the connection, then name the login from the config
+    if !usable(remote) {
+        return Account::down("couldn't reach it - the sign-in may have expired, or you're offline");
+    }
+    let mut c = rc();
+    c.args(["config", "show", base]);
+    let account = output_within(c, 15).and_then(|t| account_from_config(&t));
+    Account { connected: true, account, detail: String::new() }
+}
+
 /// Remove a remote (and its encrypted layer) from Burrow's rclone config. Cloud files are NOT deleted.
 pub fn remove(remote: &str) -> Result<(), String> {
     let base = remote.trim_end_matches("-encrypted");
@@ -298,6 +423,23 @@ pub mod proton {
             .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
     }
 
+    /// Live check: the account comes from the owner of the top folder ("ownedBy"), else of a file in it.
+    pub fn check() -> super::Account {
+        let Some(e) = exe() else { return super::Account::down("the Proton Drive CLI isn't installed") };
+        let mut c = cmd(&e);
+        c.args(["filesystem", "info", "/my-files", "--json"]);
+        let Some(text) = super::output_within(c, 45) else {
+            return super::Account::down("not signed in, or offline - add Proton Drive again to sign in");
+        };
+        let mut account = super::parse_json_loose(&text).iter().find_map(super::account_from_json);
+        if account.is_none() {
+            let mut c = cmd(&e);
+            c.args(["filesystem", "list", "/my-files", "--json"]);
+            account = super::output_within(c, 45).and_then(|t| super::parse_json_loose(&t).iter().find_map(super::account_from_json));
+        }
+        super::Account { connected: true, account, detail: String::new() }
+    }
+
     /// The terminal command for Proton's browser sign-in.
     pub fn signin_command() -> Option<String> {
         exe().map(|e| format!("{} auth login", super::shq(&e.to_string_lossy())))
@@ -408,6 +550,24 @@ pub fn download(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_names() {
+        let proton = serde_json::json!({"name": {"ok": true, "value": "My files"}, "keyAuthor": {"ok": true, "value": "a@x.me"},
+            "ownedBy": {"email": "me@proton.me"}});
+        assert_eq!(account_from_json(&proton).as_deref(), Some("me@proton.me"));
+        let lines = "[\n{\"type\":\"folder\",\"ownedBy\":{\"email\":\"me@proton.me\"}},\n{\"type\":\"file\"}\n]";
+        assert_eq!(parse_json_loose(lines).iter().find_map(account_from_json).as_deref(), Some("me@proton.me"));
+        let gdrive = serde_json::json!({"DisplayName": "Me", "Email": "me@gmail.com"});
+        assert_eq!(account_from_json(&gdrive).as_deref(), Some("me@gmail.com"));
+        assert_eq!(account_from_json(&serde_json::json!({"Login": "me"})).as_deref(), Some("me"));
+        // config: only harmless fields, never the password
+        let webdav = "[burrow-webdav]\ntype = webdav\nurl = https://cloud.example.com/dav\nuser = me\npass = OBSCURED\n";
+        assert_eq!(account_from_config(webdav).as_deref(), Some("me at https://cloud.example.com/dav"));
+        let s3 = "[burrow-s3]\ntype = s3\nprovider = Wasabi\naccess_key_id = AKIA\nsecret_access_key = SECRET\nendpoint = s3.wasabisys.com\n";
+        assert_eq!(account_from_config(s3).as_deref(), Some("Wasabi (s3.wasabisys.com)"));
+        assert_eq!(account_from_config("[burrow-b2]\ntype = b2\naccount = 123\nkey = SECRET\n"), None);
+    }
 
     #[test]
     fn proton_download_and_checksum_from_the_page() {

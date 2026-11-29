@@ -359,13 +359,22 @@ async function loadCloud() {
       <span class="meta"><button id="rclone-install">Install rclone</button></span></div>`;
   el.innerHTML = noRclone + (CLOUD.destinations.length ? CLOUD.destinations.map((d, i) => `<div class="item">
       <span><span class="name">${esc(d.provider)}</span> ${d.encrypted ? `<span class="chip ok">ENCRYPTED</span>` : `<span class="chip warn">NOT ENCRYPTED</span>`}
-      <br><label class="note"><input type="checkbox" data-auto="${i}" ${d.auto ? "checked" : ""} style="width:auto;height:auto;appearance:auto">
+      <br><span class="note" id="acct-${i}">Checking the connection…</span>
+      <br><label class="note check"><input type="checkbox" data-auto="${i}" ${d.auto ? "checked" : ""}>
       upload new backups automatically</label></span>
       <span class="meta"><button data-up="${i}">Upload now</button> <button data-down="${i}">Download</button>
       <button data-rm="${i}">Remove</button></span></div>`).join("")
     : `<div class="dim pad">No online backups yet.</div>`);
   if (!CLOUD.rclone) $("#rclone-install").onclick = () => run(async () => { await invoke("apps_install", { ids: ["rclone"] }); await loadCloud(); });
   const D = CLOUD.destinations;
+  // live check: really connected, and to which account
+  D.forEach((d, i) => invoke("cloud_check", { remote: d.remote }).then((a) => {
+    const el2 = $("#acct-" + i);
+    if (!el2) return;
+    el2.innerHTML = a.connected
+      ? `<span class="ok-text">✓ Connected</span>${a.account ? ` as <b>${esc(a.account)}</b>` : " (the service doesn't say which account)"}`
+      : `<span class="bad-text">✗ Not connected</span>: ${esc(a.detail)}`;
+  }).catch((e) => { const el2 = $("#acct-" + i); if (el2) el2.textContent = String(e); }));
   el.querySelectorAll("[data-up]").forEach((b) => b.onclick = () => run(() => invoke("cloud_transfer", { remote: D[+b.dataset.up].remote, up: true })));
   el.querySelectorAll("[data-down]").forEach((b) => b.onclick = () => run(async () => {
     await invoke("cloud_transfer", { remote: D[+b.dataset.down].remote, up: false }); await loadSnapshots(); }));
