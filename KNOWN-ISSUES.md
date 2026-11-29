@@ -1,6 +1,6 @@
 # Known issues
 
-Current limitations of Burrow (as of v0.4.0). Fixed items move to the [changelog](CHANGELOG.md).
+Current limitations of Burrow (as of v0.4.1). Fixed items move to the [changelog](CHANGELOG.md).
 Found something else? Open an issue.
 
 ## Updates

@@ -4,7 +4,7 @@ All notable changes to Burrow. Burrow is **fully AI-coded** (see the README).
 Dates are the release dates. Version numbers follow [Semantic Versioning](https://semver.org/); while Burrow is below
 1.0, any release may change how things work. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current limitations.
 
-## [Unreleased]
+## [0.4.1] - 2026-11-29
 
 ### Changed
 - **Proton Drive now uses Proton's official Proton Drive CLI** instead of rclone. Burrow downloads it from proton.me
@@ -141,6 +141,7 @@ Initial pre-release.
   everything a restore replaces.
 - Releases: Linux AppImage, Windows installer and portable Windows EXE, with `SHA256SUMS.txt`.
 
+[0.4.1]: https://github.com/pjb-tech/burrow/releases/tag/v0.4.1
 [0.4.0]: https://github.com/pjb-tech/burrow/releases/tag/v0.4.0
 [0.3.2]: https://github.com/pjb-tech/burrow/releases/tag/v0.3.2
 [0.3.1]: https://github.com/pjb-tech/burrow/releases/tag/v0.3.1
