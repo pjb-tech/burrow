@@ -4,6 +4,15 @@ All notable changes to Burrow. Burrow is **fully AI-coded** (see the README).
 Dates are the release dates. Version numbers follow [Semantic Versioning](https://semver.org/); while Burrow is below
 1.0, any release may change how things work. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current limitations.
 
+## [Unreleased]
+
+### Added
+- **Update now**: when a newer version is out, Burrow downloads it straight from its GitHub release, checks it against
+  the release's `SHA256SUMS.txt`, and only then puts it in place: the AppImage and the portable EXE are replaced (then
+  "Restart Burrow"), and an installed copy runs the new installer. Only Burrow's own release downloads are accepted.
+  Copies built from source or installed another way still get the release page.
+- `SECURITY.md` (private vulnerability reports), `CONTRIBUTING.md` (checks and release steps) and issue templates.
+
 ## [0.3.2] - 2026-11-25
 
 ### Added

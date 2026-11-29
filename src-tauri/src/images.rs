@@ -56,7 +56,7 @@ fn get_text(url: &str) -> Result<String, String> {
         .body_mut().with_config().limit(32 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())
 }
 
-fn sha_from(text: &str, name: &str) -> Option<String> {
+pub(crate) fn sha_from(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let mut parts = l.split_whitespace();
         let h = parts.next()?;

@@ -6,9 +6,10 @@ Found something else? Open an issue.
 ## Updates
 - **"Check for updates" can't see releases yet.** The repository is private until Burrow goes public, and GitHub hides a
   private repository's releases, so the button reports that. It works once the repository is public.
-- **Updates aren't downloaded automatically.** The button only tells you about a new version and opens its page.
-  Downloading and installing it directly from GitHub Releases (checked against `SHA256SUMS.txt`) is planned before
-  Burrow goes public.
+- **Updates are checked against a checksum from the same release.** That catches damaged or swapped downloads, but not a
+  compromised GitHub account; the files aren't code-signed yet.
+- **"Update now" needs write access to Burrow's own folder** (the AppImage's or portable EXE's folder). If it can't write
+  there, download the new version from the release page.
 
 ## Installing and running
 - **Windows warns about an unknown publisher.** The EXE and installer aren't code-signed, so SmartScreen shows a warning

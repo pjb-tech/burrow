@@ -245,14 +245,33 @@ document.querySelectorAll("[data-db]").forEach((b) => b.addEventListener("click"
 })));
 
 // ---------- update check
+async function runUpdate(out) {
+  out.textContent = "Downloading…";
+  setBusy(true);
+  try {
+    const r = await invoke("update_install");
+    const label = r.next === "installer" ? "Run the installer" : "Restart Burrow";
+    out.innerHTML = `Burrow ${esc(r.version)} is downloaded and verified. <button class="link" id="update-restart">${label}</button>`;
+    $("#update-restart").onclick = () => invoke("update_restart").catch((e) => (out.textContent = String(e)));
+  } catch (e) {
+    out.textContent = String(e);
+  } finally {
+    setBusy(false);
+  }
+}
+
 $("#update-check").addEventListener("click", async () => {
   const out = $("#update-result");
   out.textContent = "Checking…";
   try {
     const u = await invoke("check_update");
     if (u.newer) {
-      out.innerHTML = `Burrow ${esc(u.latest)} is out. <button class="link" id="update-open">Open the download page</button>`;
+      const how = { appimage: "replaces this AppImage", portable: "replaces this EXE", installer: "runs the new installer" }[u.install];
+      out.innerHTML = `Burrow ${esc(u.latest)} is out.<br>` +
+        (how ? `<button class="link" id="update-go" title="Downloads it from GitHub, checks its SHA-256, then ${how}">Update now</button> · ` : "") +
+        `<button class="link" id="update-open">Release page</button>`;
       $("#update-open").onclick = () => invoke("open_release_page", { url: u.url });
+      if (how) $("#update-go").onclick = () => runUpdate(out);
     } else {
       out.textContent = `You have the newest version (${u.current}).`;
     }

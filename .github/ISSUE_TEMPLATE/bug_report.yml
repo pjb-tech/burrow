@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in Burrow doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Please don't report it here - see SECURITY.md (Security tab → Report a vulnerability).
+        Check [KNOWN-ISSUES.md](../blob/main/KNOWN-ISSUES.md) first; your problem may already be listed.
+  - type: input
+    id: version
+    attributes:
+      label: Burrow version
+      description: Shown at the bottom of the sidebar.
+      placeholder: "0.3.2"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Windows version, or Linux distro and desktop (shown on Burrow's Home page).
+      placeholder: "CachyOS, KDE Plasma 6"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The relevant part of Burrow's log file (~/.local/share/burrow/logs on Linux, %LOCALAPPDATA%\burrow\logs on Windows).
+        Remove anything personal first.
+      render: text

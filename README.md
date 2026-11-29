@@ -27,6 +27,7 @@ feels like yours again in minutes.
 Status: **early development**, not ready for everyday use yet.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md). Current limitations: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+Reporting a security problem: [SECURITY.md](SECURITY.md). Building, checks and releases: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Supported systems
 
@@ -49,7 +50,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md). Current limitations:
 
 ## Building from source
 
-Requirements: Rust 1.80+ and the Tauri CLI (`cargo install tauri-cli` or your distro's `cargo-tauri`
+Requirements: Rust 1.85+ and the Tauri CLI (`cargo install tauri-cli` or your distro's `cargo-tauri`
 package). On Linux you also need WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-dev` on
 Debian/Ubuntu, `webkit2gtk4.1-devel` on Fedora).
 
