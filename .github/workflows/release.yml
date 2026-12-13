@@ -148,7 +148,7 @@ jobs:
             echo '- **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).'
             echo '- **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.'
             echo
-            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed. `THIRD-PARTY-LICENSES.html` lists the open-source libraries inside Burrow and their licenses (also under Licenses in the app).'
+            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed, and `SHA256SUMS.txt.sig` is Burrow'"'"'s signature of it (updates are only installed when it matches). `THIRD-PARTY-LICENSES.html` lists the open-source libraries inside Burrow and their licenses (also under Licenses in the app).'
             echo
             echo "## What's new in $ver"
             cat section.md
@@ -160,7 +160,9 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Burrow ${{ github.event.inputs.tag || github.ref_name }}
-          prerelease: true
+          # The signing key never goes to GitHub (a hijacked account could sign with it). The release stays a draft:
+          # sign SHA256SUMS.txt locally, upload SHA256SUMS.txt.sig, then publish. 0.5.0+ won't install it unsigned.
+          draft: true
           files: |
             *.AppImage
             *.exe

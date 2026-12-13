@@ -233,6 +233,7 @@ dependencies = [
  "hex",
  "jiff 1.0.3",
  "regex-lite",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.1",

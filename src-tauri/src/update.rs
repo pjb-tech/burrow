@@ -1,6 +1,7 @@
 //! Updates straight from Burrow's GitHub Releases. Burrow downloads the file for how it was installed (AppImage,
 //! Windows installer or portable EXE), checks it against the release's SHA256SUMS.txt and only then swaps it in or
-//! runs it. Only URLs under Burrow's own release download path are ever fetched.
+//! runs it. Only URLs under Burrow's own release download path are ever fetched, and SHA256SUMS.txt must carry
+//! Burrow's ed25519 signature (SHA256SUMS.txt.sig), so a hijacked GitHub account can't push a fake update.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -13,6 +14,14 @@ pub const RELEASES_PAGE: &str = "https://github.com/pjb-tech/burrow/releases/";
 const DOWNLOAD_PREFIX: &str = "https://github.com/pjb-tech/burrow/releases/download/";
 const UA: &str = "Burrow (update check)";
 const MAX_SIZE: u64 = 400 * 1024 * 1024;
+/// Public half of Burrow's update signing key (ed25519). The private half never goes in the repo.
+const UPDATE_KEY: &str = "417b743daaf014d0abcf4ba31302c78589b830c1118ae9217ad564066d12b171";
+
+/// True when `sig` is Burrow's signature of `data`.
+fn signed(data: &[u8], sig: &[u8]) -> bool {
+    let key = hex::decode(UPDATE_KEY).unwrap_or_default();
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(data, sig).is_ok()
+}
 
 /// How this copy of Burrow was installed, which decides what an update downloads and how it is put in place.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,7 +100,7 @@ pub struct Release {
 pub fn latest() -> Result<Release, String> {
     let mut resp = ureq::get(RELEASES_API).header("User-Agent", UA)
         .header("Accept", "application/vnd.github+json").call().map_err(|e| match e {
-            ureq::Error::StatusCode(404) => "couldn't see Burrow's releases - the repository is private until Burrow goes public".to_string(),
+            ureq::Error::StatusCode(404) => "couldn't find Burrow's releases on GitHub".to_string(),
             e => format!("couldn't check for updates: {e}"),
         })?;
     let text = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
@@ -151,6 +160,9 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
 
 /// Download, verify and put the update in place. Nothing replaces the running Burrow until the checksum matches.
 pub fn install(log: &dyn Fn(String), progress: &dyn Fn(u64, u64, String), cancel: &AtomicBool) -> Result<Ready, String> {
+    // two downloads at once would write the same .part file and spoil each other
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_one) = ONE.try_lock() else { return Err("an update is already downloading".into()) };
     let k = kind();
     let r = latest()?;
     let version = r.tag.trim_start_matches('v').to_string();
@@ -159,9 +171,15 @@ pub fn install(log: &dyn Fn(String), progress: &dyn Fn(u64, u64, String), cancel
     }
     let asset = asset_for(&r, &k).ok_or("this release has no download for how Burrow is installed here - use the release page")?;
     let sums_asset = find(&r, |n| n == "SHA256SUMS.txt").ok_or("this release has no SHA256SUMS.txt - not updating")?;
+    let sig_asset = find(&r, |n| n == "SHA256SUMS.txt.sig").ok_or("this release isn't signed - not updating")?;
     log(format!("• Updating to Burrow {version}: {}", asset.name));
 
     let sums = get(&sums_asset.url)?.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| e.to_string())?;
+    let sig = get(&sig_asset.url)?.body_mut().with_config().limit(1024).read_to_vec().map_err(|e| e.to_string())?;
+    if !signed(sums.as_bytes(), &sig) {
+        return Err("SHA256SUMS.txt isn't signed by Burrow - not updating".into());
+    }
+    log("+ Release signature verified.".into());
     let expected = crate::images::sha_from(&sums, &asset.name).ok_or("SHA256SUMS.txt doesn't list this file - not updating")?;
 
     // where the download goes: next to the file it replaces (so the swap is a rename), or a temp folder for the installer
@@ -320,6 +338,16 @@ mod tests {
             assert!(!safe_name(bad), "{bad}");
         }
         assert!(safe_name("Burrow_0.4.0_amd64.AppImage"));
+    }
+
+    #[test]
+    fn signature_check_refuses_anything_else() {
+        assert!(!signed(b"x", &[0u8; 64]));
+        assert!(!signed(b"x", b""));
+        // made with Burrow's real key: a genuine signature passes, one changed byte in the file doesn't
+        let sig = hex::decode("e692985bf5ef8650bbe5b613007ce7133e087069cb8fe8800839b018ce37d766ee953875dc4714de8b2e61da72647ab11ef5f9e5b58a7d8834546e9100ffde0f").unwrap();
+        assert!(signed(b"burrow signature test\n", &sig));
+        assert!(!signed(b"burrow signature test!", &sig));
     }
 
     #[test]
