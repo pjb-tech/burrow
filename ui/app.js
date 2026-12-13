@@ -176,6 +176,13 @@ $("#bk-run").addEventListener("click", () => run(async () => {
   await loadSnapshots();
 }));
 
+$("#backup-test").addEventListener("click", () => run(async () => {
+  const bad = await invoke("backup_test");
+  await ask("Test my backups", bad.length
+    ? `<p><b style="color:var(--bad)">${bad.length} problem(s) found.</b> Make a new backup of the apps listed, and keep the older snapshot until you've checked it.</p><div class="list">${bad.map((b) => `<div class="item note">${esc(b)}</div>`).join("")}</div>`
+    : "<p>Every file in your snapshots is there and unchanged.</p>", "OK", false);
+}));
+
 async function loadSnapshots() {
   let snaps = [];
   try { snaps = await invoke("backup_list"); } catch (e) { return; }

@@ -443,6 +443,44 @@ fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str, all
     Some((stored, dst))
 }
 
+/// Check every file in every snapshot listed: still there, readable, and its SHA-256 unchanged since the backup.
+/// Returns the problems found (empty = all good); `log` gets one line per snapshot.
+pub fn verify(snaps: &[PathBuf], log: &dyn Fn(String)) -> Vec<String> {
+    let mut bad = vec![];
+    for snap in snaps {
+        let name = snap.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let m = match read_manifest(snap) {
+            Ok(m) => m,
+            Err(e) => { bad.push(format!("{name}: {e}")); continue }
+        };
+        let (mut ok, before) = (0usize, bad.len());
+        for (id, recs) in &m.apps {
+            for (idx, rec) in recs.iter().enumerate() {
+                let root = snap.join(enc(id)).join(idx.to_string());
+                for (rel, want) in &rec.files {
+                    let stored = if rec.kind == "file" {
+                        let file = rec.template.rsplit(['/', '\\']).next().unwrap_or_default();
+                        root.join(enc(file))
+                    } else if safe_rel(rel) {
+                        root.join(rel)
+                    } else {
+                        bad.push(format!("{name}: {id}: unsafe path {rel}"));
+                        continue;
+                    };
+                    match sha256_file(&stored) {
+                        Ok(h) if &h == want => ok += 1,
+                        Ok(_) => bad.push(format!("{name}: {} was changed after the backup", stored.display())),
+                        Err(e) => bad.push(format!("{name}: {} can't be read ({e})", stored.display())),
+                    }
+                }
+            }
+        }
+        let n = bad.len() - before;
+        log(if n == 0 { format!("+ {name}: all {ok} file(s) OK") } else { format!("! {name}: {n} problem(s), {ok} file(s) OK") });
+    }
+    bad
+}
+
 pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Result<Vec<AppPreview>, String> {
     let m = read_manifest(snap)?;
     let swap = home_swap(&m);
@@ -567,6 +605,24 @@ mod tests {
         fs::write(&f, b"/home/al/\0binary").unwrap();
         assert!(swapped(&f, swap("/home/al", "/home/bo").as_ref()).is_none());
         let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn verify_finds_changed_and_missing_files() {
+        let snap = std::env::temp_dir().join(format!("burrow-verify-{}", std::process::id()));
+        let root = snap.join("app").join("0");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/a.txt"), "a").unwrap();
+        fs::write(root.join("b.txt"), "b").unwrap();
+        let sha = |t: &str| hex::encode(Sha256::digest(t.as_bytes()));
+        let files = BTreeMap::from([("sub/a.txt".into(), sha("a")), ("b.txt".into(), sha("changed")), ("gone.txt".into(), sha("x"))]);
+        let apps = BTreeMap::from([("app".to_string(), vec![EntryRecord { template: "{config}/app".into(), kind: "dir".into(), files }])]);
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0, home: String::new() };
+        fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let bad = verify(std::slice::from_ref(&snap), &|_| {});
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad.iter().any(|b| b.contains("b.txt was changed")) && bad.iter().any(|b| b.contains("gone.txt can't be read")));
+        let _ = fs::remove_dir_all(&snap);
     }
 
     #[test]

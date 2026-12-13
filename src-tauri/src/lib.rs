@@ -205,6 +205,20 @@ fn games_for(ids: &[String], log: &dyn Fn(String)) -> Vec<games::GameFound> {
     }
 }
 
+/// Test my backups: every snapshot listed for this OS, checked file by file.
+#[tauri::command]
+async fn backup_test(app: AppHandle) -> Result<Vec<String>, String> {
+    let dest = backup_folder()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        let snaps: Vec<PathBuf> = backup::list(&dest, sys()).into_iter().map(|s| PathBuf::from(s.path)).collect();
+        log(format!("=== Testing {} snapshot(s) ===", snaps.len()));
+        let bad = backup::verify(&snaps, &log);
+        log(if bad.is_empty() { "All backups are complete and unchanged.".into() } else { format!("! {} problem(s) found - see above.", bad.len()) });
+        bad
+    }).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn restore_preview(app: AppHandle, path: String, ids: Vec<String>) -> Result<Vec<backup::AppPreview>, String> {
     let snap = snapshot_path(&path)?;
@@ -671,7 +685,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
+            system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list, backup_test,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
             open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
