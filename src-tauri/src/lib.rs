@@ -42,6 +42,25 @@ fn settings_file() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("settings.json")
 }
 
+/// One backup, restore or transfer at a time, across every open Burrow window. The OS holds the lock on busy.lock
+/// until the job ends or Burrow quits (even after a crash), so it never goes stale.
+struct Busy(#[allow(dead_code)] std::fs::File);
+
+impl Busy {
+    fn take() -> Result<Busy, String> {
+        Self::take_in(&settings_file().with_file_name(""))
+    }
+    fn take_in(dir: &std::path::Path) -> Result<Busy, String> {
+        let _ = std::fs::create_dir_all(dir);
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("busy.lock"))
+            .map_err(|e| format!("couldn't create Burrow's lock file: {e}"))?;
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Err("Something is still running - wait for it to finish.".into()),
+            _ => Ok(Busy(f)), // a file system that can't lock at all mustn't stop every backup
+        }
+    }
+}
+
 fn load_settings() -> Settings {
     std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
@@ -114,8 +133,10 @@ async fn backup_candidates() -> Vec<backup::BackupCandidate> {
 
 #[tauri::command]
 async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::SnapshotInfo, String> {
+    let busy = Busy::take()?;
     let dest = backup_folder()?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
         log(format!("=== Backing up {} app(s) ===", ids.len()));
         let found = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
@@ -177,8 +198,10 @@ async fn restore_preview(app: AppHandle, path: String, ids: Vec<String>) -> Resu
 
 #[tauri::command]
 async fn restore(app: AppHandle, path: String, ids: Vec<String>) -> Result<usize, String> {
+    let busy = Busy::take()?;
     let snap = snapshot_path(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
         log(format!("=== Restoring {} app(s) ===", ids.len()));
         let found = games_for(&ids, &log);
@@ -571,10 +594,12 @@ fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn cloud_transfer(app: AppHandle, remote: String, up: bool) -> Result<bool, String> {
+    let busy = Busy::take()?;
     own_remote(&remote)?;
     let dest = backup_folder()?;
     let d = load_settings().destinations.into_iter().find(|d| d.remote == remote).ok_or("unknown destination")?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
         Ok(if up { cloud::upload(&dest, &d, &log) } else { cloud::download(&dest, &d, &log) })
     }).await.map_err(|e| e.to_string())?
@@ -621,6 +646,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_one_job_holds_the_lock() {
+        let d = std::env::temp_dir().join(format!("burrow-lock-{}", std::process::id()));
+        let a = super::Busy::take_in(&d).expect("first take works");
+        assert!(super::Busy::take_in(&d).is_err(), "a second job must wait");
+        drop(a);
+        drop(super::Busy::take_in(&d).expect("free again after the job ends"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn only_burrow_remotes_from_the_page() {
         for ok in ["burrow-gdrive", "burrow-gdrive-encrypted", "burrow-b2"] {
