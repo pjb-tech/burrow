@@ -159,11 +159,33 @@ async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::Snaps
         let found = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
         let snap = backup::create(&dest, &ids, sys(), &found, &log)?;
         backup::prune(&dest, sys(), &log);
-        for d in load_settings().destinations.iter().filter(|d| d.auto) {
-            cloud::upload(&dest, d, &log);
-        }
+        let auto: Vec<cloud::Destination> = load_settings().destinations.into_iter().filter(|d| d.auto).collect();
+        remember_uploads(cloud::upload_all(&dest, &auto, &log));
         Ok(snap)
     }).await.map_err(|e| e.to_string())?
+}
+
+/// Save which snapshots each online backup has now.
+fn remember_uploads(got: Vec<(String, Vec<String>)>) {
+    if got.is_empty() {
+        return;
+    }
+    let mut s = load_settings();
+    for (remote, snaps) in got {
+        if let Some(d) = s.destinations.iter_mut().find(|d| d.remote == remote) {
+            d.uploaded.extend(snaps);
+            d.uploaded.sort();
+            d.uploaded.dedup();
+        }
+    }
+    let _ = save_settings(&s);
+}
+
+/// After Google Drive's sign-in changed, the new sign-in can't see the old uploads: send everything again.
+fn forget_google_uploads() {
+    let mut s = load_settings();
+    s.destinations.iter_mut().filter(|d| d.remote.starts_with("burrow-gdrive")).for_each(|d| d.uploaded.clear());
+    let _ = save_settings(&s);
 }
 
 #[tauri::command]
@@ -546,6 +568,7 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>,
                 log(format!("! {e}"));
                 return Err(e);
             }
+            forget_google_uploads();
         }
         if !cloud::remotes().contains(&base) {
             log(format!("• Signing in to {} - a terminal window opens. {}", p.name, p.hint));
@@ -561,7 +584,7 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>,
             Some(pw) => (cloud::add_encryption(&base, &pw)?, true),
             None => (base, false),
         };
-        let d = cloud::Destination { remote, provider: p.name.to_string(), encrypted, auto: true };
+        let d = cloud::Destination { remote, provider: p.name.to_string(), encrypted, auto: true, uploaded: vec![] };
         let mut s = load_settings();
         s.destinations.retain(|x| x.remote != d.remote);
         s.destinations.push(d.clone());
@@ -579,7 +602,9 @@ async fn cloud_google_switch(app: AppHandle, client_id: Option<String>, client_s
         let _busy = busy;
         let log = logger(&app);
         let own = client_id.as_deref().filter(|i| !i.trim().is_empty()).map(|i| (i, client_secret.as_deref().unwrap_or("")));
-        cloud::google_signin(own, &log).inspect_err(|e| log(format!("! {e}")))
+        cloud::google_signin(own, &log).inspect_err(|e| log(format!("! {e}")))?;
+        forget_google_uploads();
+        Ok(())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -604,7 +629,7 @@ fn add_proton(log: &dyn Fn(String)) -> Result<cloud::Destination, String> {
     if cloud::rclone().is_some() && cloud::remotes().iter().any(|r| r.starts_with("burrow-proton")) {
         let _ = cloud::remove("burrow-proton");
     }
-    let d = cloud::Destination { remote: cloud::proton::REMOTE.into(), provider: "Proton Drive".into(), encrypted: true, auto: true };
+    let d = cloud::Destination { remote: cloud::proton::REMOTE.into(), provider: "Proton Drive".into(), encrypted: true, auto: true, uploaded: vec![] };
     let mut s = load_settings();
     s.destinations.retain(|x| !x.remote.starts_with("burrow-proton"));
     s.destinations.push(d.clone());
@@ -658,7 +683,9 @@ async fn cloud_transfer(app: AppHandle, remote: String, up: bool) -> Result<bool
     tauri::async_runtime::spawn_blocking(move || {
         let _busy = busy;
         let log = logger(&app);
-        Ok(if up { cloud::upload(&dest, &d, &log) } else { cloud::download(&dest, &d, &log) })
+        // "Upload now" sends everything (files already there are skipped by the service)
+        Ok(if up { cloud::upload(&dest, &d, &[], &log).map(|got| remember_uploads(vec![(d.remote.clone(), got)])).is_some() }
+           else { cloud::download(&dest, &d, &log) })
     }).await.map_err(|e| e.to_string())?
 }
 

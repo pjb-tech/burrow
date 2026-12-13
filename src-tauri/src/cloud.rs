@@ -45,6 +45,48 @@ pub struct Destination {
     pub encrypted: bool,
     /// upload each new backup automatically
     pub auto: bool,
+    /// snapshots ("<pc folder>/<snapshot>") already uploaded here, so automatic uploads only send new ones
+    #[serde(default)]
+    pub uploaded: Vec<String>,
+}
+
+/// What to upload: each PC's snapshot folders that aren't in `skip` (snapshots never change once made) and the small
+/// profiles/shared folders (always, since they change). Safety copies stay local.
+pub(crate) fn plan(burrow: &Path, skip: &[String]) -> (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
+    let mut hosts = Vec::new();
+    let mut small = Vec::new();
+    for entry in std::fs::read_dir(burrow).into_iter().flatten().flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !p.is_dir() || entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+        if name == "profiles" || name == "shared" {
+            small.push(p);
+            continue;
+        }
+        let mut snaps: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten()
+            .filter(|s| s.file_name() != "safety" && s.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|s| !skip.contains(&format!("{name}/{}", s.file_name().to_string_lossy())))
+            .map(|s| s.path()).collect();
+        snaps.sort();
+        if !snaps.is_empty() {
+            hosts.push((name, snaps));
+        }
+    }
+    hosts.sort();
+    small.sort();
+    (hosts, small)
+}
+
+/// "<pc folder>/<snapshot>" for every snapshot in an upload plan.
+fn keys(hosts: &[(String, Vec<PathBuf>)]) -> Vec<String> {
+    hosts.iter().flat_map(|(h, snaps)| snaps.iter().map(move |s| format!("{h}/{}", s.file_name().unwrap_or_default().to_string_lossy()))).collect()
+}
+
+/// rclone filter text for one folder, with glob characters escaped.
+fn glob_escape(s: &str) -> String {
+    s.chars().flat_map(|c| if "\\*?[]{}".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
 }
 
 pub fn conf() -> PathBuf {
@@ -569,44 +611,18 @@ pub mod proton {
         let _ = cmd(e).args(["filesystem", "create-folder", parent, name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 
-    /// What to upload: each PC's snapshot folders (never changed once made - existing ones are skipped, as Proton asks
-    /// for heavy use) and the small profiles/shared folders (replaced, since they change). Safety copies stay local.
-    pub(crate) fn plan(burrow: &Path) -> (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
-        let mut hosts = Vec::new();
-        let mut small = Vec::new();
-        for entry in std::fs::read_dir(burrow).into_iter().flatten().flatten() {
-            let p = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !p.is_dir() || entry.file_type().is_ok_and(|t| t.is_symlink()) {
-                continue;
-            }
-            if name == "profiles" || name == "shared" {
-                small.push(p);
-                continue;
-            }
-            let snaps: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten()
-                .filter(|s| s.file_name() != "safety" && s.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|s| s.path()).collect();
-            if !snaps.is_empty() {
-                hosts.push((name, snaps));
-            }
-        }
-        hosts.sort();
-        small.sort();
-        (hosts, small)
-    }
-
-    pub fn upload(local_root: &Path, log: &dyn Fn(String)) -> bool {
+    /// Upload what isn't in `skip`; the snapshots now on Proton Drive, or None when it failed.
+    pub fn upload(local_root: &Path, skip: &[String], log: &dyn Fn(String)) -> Option<Vec<String>> {
         log("• Uploading to Proton Drive (end-to-end encrypted by Proton)".into());
         let Some(e) = exe() else {
             log("! the Proton Drive CLI isn't installed - add Proton Drive again".into());
-            return false;
+            return None;
         };
         if !signed_in() {
             log("! Proton Drive: not signed in (or offline) - add Proton Drive again to sign in".into());
-            return false;
+            return None;
         }
-        let (hosts, small) = plan(&local_root.join("Burrow"));
+        let (hosts, small) = super::plan(&local_root.join("Burrow"), skip);
         create_folder(&e, "/my-files", "Burrow");
         let mut ok = true;
         for (host, snaps) in &hosts {
@@ -621,7 +637,7 @@ pub mod proton {
             ok &= stream(c, log);
         }
         log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
-        ok
+        ok.then(|| super::keys(&hosts))
     }
 
     /// Copy everything from Proton Drive into the local backup folder; files you already have are kept.
@@ -639,18 +655,39 @@ pub mod proton {
     }
 }
 
-/// Copy the local Burrow folder up. Never deletes anything in the cloud.
-pub fn upload(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> bool {
+/// Copy the local Burrow folder up, leaving out snapshots in `skip` (already there). Never deletes anything in the
+/// cloud. Returns the snapshots that are now online (to remember), or None when the upload failed.
+pub fn upload(local_root: &Path, d: &Destination, skip: &[String], log: &dyn Fn(String)) -> Option<Vec<String>> {
     if d.remote == proton::REMOTE {
-        return proton::upload(local_root, log);
+        return proton::upload(local_root, skip, log);
     }
     log(format!("• Uploading to {} ({})", d.provider, if d.encrypted { "encrypted" } else { "not encrypted" }));
+    let (hosts, _) = plan(&local_root.join("Burrow"), skip);
     let mut c = rc();
-    c.args(["copy", &local_root.join("Burrow").to_string_lossy(), &target(d), "--stats-one-line", "--stats", "5s",
-        "--exclude", "safety/**", "-v"]);
+    c.args(["copy", &local_root.join("Burrow").to_string_lossy(), &target(d), "--stats-one-line", "--stats", "5s", "-v"]);
+    if skip.is_empty() {
+        c.args(["--exclude", "safety/**"]);
+    } else {
+        // only the new snapshots, plus profiles and shared settings
+        for k in keys(&hosts).iter().map(|k| glob_escape(k)).chain(["profiles".into(), "shared".into()]) {
+            c.args(["--include", &format!("/{k}/**")]);
+        }
+    }
     let ok = stream(c, log);
     log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
-    ok
+    ok.then(|| keys(&hosts))
+}
+
+/// Upload to several online backups at the same time; log lines are marked with the service when there's more
+/// than one. Returns, per destination remote, the snapshots that are now online there.
+pub fn upload_all<L: Fn(String) + Sync>(local_root: &Path, ds: &[Destination], log: &L) -> Vec<(String, Vec<String>)> {
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = ds.iter().map(|d| sc.spawn(move || {
+            let tagged = |l: String| if ds.len() > 1 { log(format!("[{}] {l}", d.provider)) } else { log(l) };
+            upload(local_root, d, &d.uploaded, &tagged).map(|got| (d.remote.clone(), got))
+        })).collect();
+        jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
+    })
 }
 
 /// Copy snapshots and profiles from the cloud into the local backup folder (merging).
@@ -729,11 +766,16 @@ mod tests {
         for d in ["pc (linux)/2026-11-29 0400", "pc (linux)/safety/x", "profiles", "shared"] {
             std::fs::create_dir_all(t.join(d)).unwrap();
         }
-        let (hosts, small) = proton::plan(&t);
+        let (hosts, small) = plan(&t, &[]);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].0, "pc (linux)");
         assert_eq!(hosts[0].1, vec![t.join("pc (linux)/2026-11-29 0400")]);
         assert_eq!(small, vec![t.join("profiles"), t.join("shared")]);
+        assert_eq!(keys(&hosts), vec!["pc (linux)/2026-11-29 0400".to_string()]);
+        // already uploaded: nothing left to send but the small folders
+        let (hosts, small) = plan(&t, &["pc (linux)/2026-11-29 0400".into()]);
+        assert!(hosts.is_empty() && small.len() == 2);
+        assert_eq!(glob_escape("pc [1] *"), "pc \\[1\\] \\*");
         let _ = std::fs::remove_dir_all(&t);
     }
 
