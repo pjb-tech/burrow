@@ -368,7 +368,8 @@ async function loadCloud() {
       <span><span class="name">${esc(d.provider)}</span> ${d.encrypted ? `<span class="chip ok">ENCRYPTED</span>` : `<span class="chip warn">NOT ENCRYPTED</span>`}
       <br><span class="note" id="acct-${i}">Checking the connection…</span>
       <br><label class="note check"><input type="checkbox" data-auto="${i}" ${d.auto ? "checked" : ""}>
-      upload new backups automatically</label></span>
+      upload new backups automatically</label>
+      ${d.remote.startsWith("burrow-gdrive") && CLOUD.google === "shared" ? `<br><span class="note bad-text">Uses Google's old shared sign-in, which is being retired.</span> <button data-gswitch>Switch to the new Google sign-in</button>` : ""}</span>
       <span class="meta"><button data-up="${i}">Upload now</button> <button data-down="${i}">Download</button>
       <button data-rm="${i}">Remove</button></span></div>`).join("")
     : `<div class="dim pad">No online backups yet.</div>`);
@@ -385,6 +386,13 @@ async function loadCloud() {
   el.querySelectorAll("[data-up]").forEach((b) => b.onclick = () => run(() => invoke("cloud_transfer", { remote: D[+b.dataset.up].remote, up: true })));
   el.querySelectorAll("[data-down]").forEach((b) => b.onclick = () => run(async () => {
     await invoke("cloud_transfer", { remote: D[+b.dataset.down].remote, up: false }); await loadSnapshots(); }));
+  el.querySelectorAll("[data-gswitch]").forEach((b) => b.onclick = () => run(async () => {
+    if (!(await ask("Switch Google sign-in?", "<p>Your Google Drive folders made with the old sign-in are renamed \"(old sign-in …)\" and kept. The new sign-in can only see files it makes, so the next upload sends everything again with the same passphrase.</p>", "Continue"))) return;
+    const creds = await googleCreds(false);
+    if (!creds) return;
+    await invoke("cloud_google_switch", { clientId: creds.client_id ?? null, clientSecret: creds.client_secret ?? null });
+    await loadCloud();
+  }));
   el.querySelectorAll("[data-auto]").forEach((c) => c.onchange = () => invoke("cloud_set_auto", { remote: D[+c.dataset.auto].remote, auto: c.checked }));
   el.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => run(async () => {
     const d = D[+b.dataset.rm];
@@ -393,6 +401,21 @@ async function loadCloud() {
       : "Burrow also forgets its sign-in.";
     if (!(await ask(`Remove ${d.provider}?`, `<p>Burrow forgets this online backup. ${signin} <b>Nothing is deleted from ${esc(d.provider)}</b>.</p>`, "Remove"))) return;
     await invoke("cloud_remove", { remote: d.remote }); await loadCloud(); }));
+}
+
+// Google Drive: Burrow's own Google app when this build has it, otherwise (or when asked) your own client ID.
+// Returns {client_id, client_secret}, {} for the built-in one, or null when cancelled.
+async function googleCreds(askOwn) {
+  if (CLOUD.google_builtin && !askOwn) return {};
+  const ok = await ask("Your own Google client ID", `<p class="note">${CLOUD.google_builtin ? "" : "This Burrow build has no built-in Google sign-in. "}Make a free Google client ID once:</p>
+    <ol class="note"><li>Open <b>console.cloud.google.com</b>, create a project and enable the <b>Google Drive API</b>.</li>
+    <li>Under <b>Google Auth Platform</b>, set up the consent screen (External) and add yourself as a test user.</li>
+    <li>Under <b>Clients</b>, create a client of type <b>Desktop app</b>, then copy its ID and secret here.</li></ol>
+    <input id="gid" placeholder="Client ID (….apps.googleusercontent.com)" style="width:100%;margin-bottom:6px">
+    <input id="gsecret" type="password" placeholder="Client secret" style="width:100%">`, "Sign in");
+  const creds = { client_id: $("#gid").value.trim(), client_secret: $("#gsecret").value.trim() };
+  $("#gsecret").value = "";
+  return ok && creds.client_id ? creds : null;
 }
 
 $("#cloud-add").addEventListener("click", () => run(async () => {
@@ -404,12 +427,14 @@ $("#cloud-add").addEventListener("click", () => run(async () => {
     <div id="encbox"><p class="note">Choose a passphrase (8+ characters). <b>Write it down</b> - without it, the online copy can't be opened, by you or anyone else. Use the same passphrase on your other PCs.</p>
     <input type="password" id="pw1" placeholder="Passphrase" style="width:100%;margin-bottom:6px" class="pw">
     <input type="password" id="pw2" placeholder="Passphrase again" style="width:100%" class="pw"></div></div>
-    <p id="proton-enc" class="note" style="margin-top:16px" hidden>Proton encrypts everything end to end, so no extra passphrase is needed.</p>`;
+    <p id="proton-enc" class="note" style="margin-top:16px" hidden>Proton encrypts everything end to end, so no extra passphrase is needed.</p>
+    <label id="gown" class="note" style="margin-top:8px" hidden><input type="checkbox" id="gown-box" style="appearance:auto"> Use my own Google client ID</label>`;
   const shown = ask("Add online backup", html, "Continue");
   // Proton Drive is already end-to-end encrypted: no passphrase section for it
   const sync = () => {
     const proton = CLOUD.providers[+document.querySelector("input[name=prov]:checked").value].id === "proton";
     $("#encsection").hidden = proton; $("#proton-enc").hidden = !proton;
+    $("#gown").hidden = !CLOUD.google_builtin || CLOUD.providers[+document.querySelector("input[name=prov]:checked").value].id !== "gdrive";
   };
   document.querySelectorAll("input[name=prov]").forEach((r) => (r.onchange = sync));
   sync();
@@ -424,7 +449,12 @@ $("#cloud-add").addEventListener("click", () => run(async () => {
     passphrase = a;
   }
   $("#pw1").value = $("#pw2").value = "";
-  await invoke("cloud_add", { provider: prov.id, passphrase });
+  let creds = {};
+  if (prov.id === "gdrive") {
+    creds = await googleCreds($("#gown-box").checked);
+    if (!creds) return;
+  }
+  await invoke("cloud_add", { provider: prov.id, passphrase, clientId: creds.client_id ?? null, clientSecret: creds.client_secret ?? null });
   await loadCloud();
 }));
 

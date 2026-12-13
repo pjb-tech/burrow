@@ -80,12 +80,131 @@ fn shq(s: &str) -> String {
 /// The terminal command that signs in to a provider and saves it as remote "burrow-<id>".
 pub fn signin_command(p: &Provider) -> String {
     let conf = shq(&conf().to_string_lossy());
-    let extra = match p.id {
-        "gdrive" => " scope=drive.file",
-        _ => "",
-    };
     let all = if p.browser { "" } else { " --all" };
-    format!("rclone config create burrow-{} {}{extra}{all} --config {conf}", p.id, p.kind)
+    format!("rclone config create burrow-{} {}{all} --config {conf}", p.id, p.kind)
+}
+
+// ---------- Google Drive sign-in
+// rclone's shared Google app is throttled and being retired, so Google Drive signs in with Burrow's own Google app
+// (put in by the release build from GitHub secrets; Google treats a desktop app's secret as not really secret, what
+// protects your Drive is your own sign-in in the browser), or with the user's own Google client ID.
+
+const GDRIVE: &str = "burrow-gdrive";
+
+fn builtin_google() -> Option<(&'static str, &'static str)> {
+    let (id, secret) = (option_env!("BURROW_GOOGLE_CLIENT_ID")?.trim(), option_env!("BURROW_GOOGLE_CLIENT_SECRET")?.trim());
+    check_client(id, secret).ok().map(|_| (id, secret))
+}
+
+/// Whether this build can sign in to Google Drive with no client ID to paste.
+pub fn google_builtin() -> bool {
+    builtin_google().is_some()
+}
+
+pub fn check_client(id: &str, secret: &str) -> Result<(), String> {
+    let ok = |s: &str| !s.is_empty() && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !ok(id) || !id.ends_with(".apps.googleusercontent.com") {
+        return Err("That doesn't look like a Google client ID (it ends in .apps.googleusercontent.com).".into());
+    }
+    if !ok(secret) {
+        return Err("That doesn't look like a Google client secret.".into());
+    }
+    Ok(())
+}
+
+/// One section of an rclone config: key -> value. None when it isn't there.
+fn conf_section(text: &str, name: &str) -> Option<std::collections::HashMap<String, String>> {
+    let mut cur: Option<std::collections::HashMap<String, String>> = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            if cur.is_some() {
+                break;
+            }
+            if &line[1..line.len() - 1] == name {
+                cur = Some(Default::default());
+            }
+        } else if let (Some(m), Some((k, v))) = (cur.as_mut(), line.split_once('=')) {
+            m.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    cur
+}
+
+/// The config without one section.
+fn without_section(text: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut skip = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            skip = &t[1..t.len() - 1] == name;
+        }
+        if !skip {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// "none" (not set up), "shared" (rclone's shared Google app, being retired) or "own" (Burrow's or your own).
+pub fn google_state() -> &'static str {
+    match conf_section(&std::fs::read_to_string(conf()).unwrap_or_default(), GDRIVE) {
+        None => "none",
+        Some(m) if m.get("client_id").is_none_or(|c| c.is_empty()) => "shared",
+        Some(_) => "own",
+    }
+}
+
+/// Sign in to Google Drive with Burrow's Google app (`own` = None) or your own client ID.
+/// Switching from rclone's shared app: the old folders are renamed "(old sign-in <date>)" first, because the new
+/// sign-in only sees files it made itself, so everything is uploaded again (same passphrase). Nothing is deleted,
+/// and a sign-in that doesn't finish puts everything back.
+pub fn google_signin(own: Option<(&str, &str)>, log: &dyn Fn(String)) -> Result<(), String> {
+    let (id, secret) = match (own, builtin_google()) {
+        (Some((i, s)), _) => (i.trim(), s.trim()),
+        (None, Some(b)) => b,
+        (None, None) => return Err("This Burrow build has no built-in Google sign-in - use your own Google client ID.".into()),
+    };
+    check_client(id, secret)?;
+    let before = std::fs::read_to_string(conf()).unwrap_or_default();
+    let mut renamed: Vec<(String, String)> = vec![];
+    if google_state() == "shared" {
+        log("- Renaming the folders made with the old Google sign-in, so the new one starts clean. Nothing is deleted.".into());
+        let stamp = crate::now("%Y-%m-%d");
+        for dir in ["Burrow-encrypted", "Burrow"] {
+            let (from, to) = (format!("{GDRIVE}:{dir}"), format!("{GDRIVE}:{dir} (old sign-in {stamp})"));
+            let mut c = rc();
+            c.args(["lsf", "--max-depth", "1", &from]);
+            if output_within(c, 60).is_none_or(|t| t.trim().is_empty()) {
+                continue;
+            }
+            let ok = rc().args(["moveto", &from, &to]).output().is_ok_and(|o| o.status.success());
+            log(if ok { format!("    + {dir} -> {dir} (old sign-in {stamp})") } else { format!("    ! couldn't rename {dir}, it stays as it is") });
+            if ok {
+                renamed.push((from, to));
+            }
+        }
+    }
+    write_private(&conf(), &format!("{}\n[{GDRIVE}]\ntype = drive\nclient_id = {id}\nclient_secret = {secret}\nscope = drive.file\n",
+        without_section(&before, GDRIVE)))?;
+    log("• Signing in to Google Drive - a terminal window opens and your browser shows Google's sign-in.".into());
+    let cmd = format!("rclone config reconnect {GDRIVE}: --auto-confirm --config {}", shq(&conf().to_string_lossy()));
+    let signed_in = crate::apps::run_in_terminal(&cmd, log)
+        && conf_section(&std::fs::read_to_string(conf()).unwrap_or_default(), GDRIVE).is_some_and(|m| m.contains_key("token"))
+        && usable(GDRIVE);
+    if !signed_in {
+        write_private(&conf(), &before)?; // back to how it was
+        for (from, to) in &renamed {
+            if !rc().args(["moveto", to, from]).output().is_ok_and(|o| o.status.success()) {
+                log(format!("! couldn't rename {to} back to {from} - rename it in Google Drive"));
+            }
+        }
+        return Err("the Google sign-in didn't finish - nothing was changed".into());
+    }
+    log(if renamed.is_empty() { "+ Signed in to Google Drive".into() }
+        else { "+ Google Drive uses the new sign-in. The next upload sends everything again; delete the \"(old sign-in ...)\" folders once it's done.".into() });
+    Ok(())
 }
 
 // rclone stores passwords "obscured" (AES-CTR with rclone's fixed key, base64url). This is the same
@@ -549,6 +668,17 @@ pub fn download(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_client_and_config_sections() {
+        assert!(super::check_client("123-abc.apps.googleusercontent.com", "GOCSPX-x_y").is_ok());
+        assert!(super::check_client("123-abc.example.com", "GOCSPX-x").is_err());
+        assert!(super::check_client("123-abc.apps.googleusercontent.com", "a\nb = c").is_err());
+        let conf = "[burrow-gdrive]\ntype = drive\nclient_id = x\n\n[burrow-gdrive-encrypted]\ntype = crypt\n";
+        assert_eq!(super::conf_section(conf, "burrow-gdrive").unwrap()["client_id"], "x");
+        assert!(super::conf_section(conf, "burrow-gdrive").unwrap().get("type").is_some_and(|t| t == "drive"));
+        assert_eq!(super::without_section(conf, "burrow-gdrive"), "[burrow-gdrive-encrypted]\ntype = crypt\n");
+    }
+
     use super::*;
 
     #[test]

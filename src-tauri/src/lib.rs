@@ -506,6 +506,10 @@ struct CloudStatus {
     rclone: bool,
     providers: Vec<cloud::Provider>,
     destinations: Vec<cloud::Destination>,
+    /// Google Drive sign-in: "none", "shared" (rclone's retired app: offer the switch) or "own"
+    google: &'static str,
+    /// this build has Burrow's own Google app built in (no client ID to paste)
+    google_builtin: bool,
 }
 
 #[tauri::command]
@@ -515,11 +519,13 @@ fn cloud_status() -> CloudStatus {
     // forget destinations whose rclone remote was removed outside Burrow (Proton Drive doesn't use rclone)
     let dests = load_settings().destinations.into_iter()
         .filter(|d| d.remote == cloud::proton::REMOTE || !have || remotes.contains(&d.remote)).collect();
-    CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests }
+    CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests, google: cloud::google_state(),
+        google_builtin: cloud::google_builtin() }
 }
 
 #[tauri::command]
-async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>) -> Result<cloud::Destination, String> {
+async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>, client_id: Option<String>,
+                   client_secret: Option<String>) -> Result<cloud::Destination, String> {
     let p = cloud::PROVIDERS.iter().find(|p| p.id == provider).ok_or("unknown service")?.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
@@ -533,6 +539,13 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
         if cloud::remotes().contains(&base) && !cloud::usable(&base) {
             log(format!("- the saved {} sign-in doesn't work (unfinished or expired) - signing in again", p.name));
             let _ = cloud::remove(&base);
+        }
+        if p.id == "gdrive" && (!cloud::remotes().contains(&base) || cloud::google_state() == "shared") {
+            let own = client_id.as_deref().filter(|i| !i.trim().is_empty()).map(|i| (i, client_secret.as_deref().unwrap_or("")));
+            if let Err(e) = cloud::google_signin(own, &log) {
+                log(format!("! {e}"));
+                return Err(e);
+            }
         }
         if !cloud::remotes().contains(&base) {
             log(format!("• Signing in to {} - a terminal window opens. {}", p.name, p.hint));
@@ -555,6 +568,18 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
         save_settings(&s)?;
         log(format!("+ {} added{} - new backups upload there automatically", p.name, if encrypted { " (encrypted)" } else { "" }));
         Ok(d)
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Switch an existing Google Drive setup from rclone's retired shared app to Burrow's (or your own) Google app.
+#[tauri::command]
+async fn cloud_google_switch(app: AppHandle, client_id: Option<String>, client_secret: Option<String>) -> Result<(), String> {
+    let busy = Busy::take()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        let log = logger(&app);
+        let own = client_id.as_deref().filter(|i| !i.trim().is_empty()).map(|i| (i, client_secret.as_deref().unwrap_or("")));
+        cloud::google_signin(own, &log).inspect_err(|e| log(format!("! {e}")))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -688,7 +713,7 @@ pub fn run() {
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list, backup_test,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, cloud_google_switch, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");
