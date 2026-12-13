@@ -602,6 +602,30 @@ pub mod proton {
     }
 
     /// The terminal command for Proton's browser sign-in.
+    /// One line of the Proton CLI's output as Burrow shows it: Proton's "[api] ...: 409/422" warnings mean "already
+    /// there" while merging (normal, the CLI carries on) and are hidden; "429" means too many requests, said once a
+    /// minute so it doesn't look stuck. Real failures still show (ERROR lines and the end summary).
+    pub(crate) fn quiet(line: &str) -> Option<String> {
+        static LAST_429: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let clean = regex_lite::Regex::new(r"\x1b\[[0-9;]*m").ok()?.replace_all(line, "").to_string();
+        let t = clean.trim();
+        if t.contains("Deleting existing draft") {
+            return None; // left by a stopped upload: tidied up, not a problem
+        }
+        if t.contains("[api]") && (t.contains(": 409 (") || t.contains(": 422 (")) {
+            return None;
+        }
+        if t.contains("[api]") && t.contains(": 429 (") {
+            let mut last = LAST_429.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|l| l.elapsed().as_secs() < 60) {
+                return None;
+            }
+            *last = Some(std::time::Instant::now());
+            return Some("    - Proton Drive says too many requests at once - waiting a moment, then it carries on".into());
+        }
+        Some(clean)
+    }
+
     pub fn signin_command() -> Option<String> {
         exe().map(|e| format!("{} auth login", super::shq(&e.to_string_lossy())))
     }
@@ -629,12 +653,12 @@ pub mod proton {
             create_folder(&e, ROOT, host);
             let mut c = cmd(&e);
             c.args(["filesystem", "upload", "-f", "skip", "-d", "merge"]).args(snaps).arg(format!("{ROOT}/{host}"));
-            ok &= stream(c, log);
+            ok &= stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         }
         if !small.is_empty() {
             let mut c = cmd(&e);
             c.args(["filesystem", "upload", "-f", "replace", "-d", "merge"]).args(&small).arg(ROOT);
-            ok &= stream(c, log);
+            ok &= stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         }
         log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
         ok.then(|| super::keys(&hosts))
@@ -649,7 +673,7 @@ pub mod proton {
         };
         let mut c = cmd(&e);
         c.args(["filesystem", "download", "-f", "skip", "-d", "merge", ROOT]).arg(local_root);
-        let ok = stream(c, log);
+        let ok = stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         log(if ok { "    + downloaded - the snapshots are in the Restore list now".into() } else { "    ! download failed - see above".into() });
         ok
     }
@@ -777,6 +801,17 @@ mod tests {
         assert!(hosts.is_empty() && small.len() == 2);
         assert_eq!(glob_escape("pc [1] *"), "pc \\[1\\] \\*");
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn proton_log_hides_already_there() {
+        let w = |code: &str| format!("    2026-12-01T16:30:01.000Z WARNING [api] POST https://drive-api.proton.me/x: {code} (584ms)");
+        assert_eq!(proton::quiet(&w("409")), None);
+        assert_eq!(proton::quiet(&w("422")), None);
+        assert!(proton::quiet(&w("429")).unwrap().contains("too many requests"));
+        assert_eq!(proton::quiet(&w("429")), None, "once a minute");
+        assert!(proton::quiet("    2026-12-01T16:30:01.000Z ERROR upload failed").is_some());
+        assert_eq!(proton::quiet("\x1b[32mUploaded: 5 items\x1b[0m").as_deref(), Some("Uploaded: 5 items"));
     }
 
     #[test]
