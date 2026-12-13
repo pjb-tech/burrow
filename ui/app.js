@@ -194,7 +194,7 @@ async function restoreFlow(snap) {
   await run(async () => {
     const pv = await invoke("restore_preview", { path: snap.path, ids: snap.apps });
     const rows = pv.map((p) => `<label class="item"><input type="checkbox" value="${esc(p.id)}" checked>
-      <span><span class="name">${esc(p.name)}</span><br><span class="note">${p.changed} replaced · ${p.new} added · ${p.same} unchanged${p.damaged ? ` · <b style="color:var(--bad)">${p.damaged} damaged (skipped)</b>` : ""}${p.blocked ? ` · <b style="color:var(--bad)">${p.blocked} blocked - this backup points somewhere Burrow doesn't restore to</b>` : ""}</span></span></label>`).join("");
+      <span><span class="name">${esc(p.name)}</span><br><span class="note">${p.changed} replaced · ${p.new} added · ${p.same} unchanged${p.damaged ? ` · <b style="color:var(--bad)">${p.damaged} damaged (skipped)</b>` : ""}${p.blocked ? ` · <b style="color:var(--bad)">${p.blocked} blocked - this backup points somewhere Burrow doesn't restore to</b>` : ""}${p.running.length ? `<br><b style="color:var(--bad)">${esc(p.name)} is open - close it first, or it will be skipped</b>` : ""}</span></span></label>`).join("");
     const ok = await ask("Restore preview", `<p class="note">Nothing has changed yet. Files Burrow replaces are saved to a safety folder first.</p><div class="list" id="pv">${rows}</div>`, "Restore");
     if (!ok) return;
     const ids = [...document.querySelectorAll("#pv input:checked")].map((c) => c.value);

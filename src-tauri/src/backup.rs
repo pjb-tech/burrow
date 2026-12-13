@@ -293,6 +293,12 @@ pub struct AppPreview {
     /// entries whose destination isn't a location Burrow knows for this item - never restored
     pub blocked: usize,
     pub targets: Vec<String>,
+    /// programs of this app that are open now - it must be closed before its settings can be restored
+    pub running: Vec<String>,
+}
+
+fn running(id: &str) -> Vec<String> {
+    catalog::find(id).map(|a| crate::system::running_programs(&a.close)).unwrap_or_default()
 }
 
 fn read_manifest(snap: &Path) -> Result<Manifest, String> {
@@ -337,7 +343,7 @@ pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Re
             continue;
         }
         let Some(app) = label(id) else { continue };
-        let mut p = AppPreview { id: id.clone(), name: app.name.clone(), ..Default::default() };
+        let mut p = AppPreview { id: id.clone(), name: app.name.clone(), running: running(id), ..Default::default() };
         let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
             if !allowed.contains(&rec.template) {
@@ -377,6 +383,12 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
         }
         let Some(app) = label(id) else { continue };
         log(format!("• {}", app.name));
+        let open = running(id);
+        if !open.is_empty() {
+            log(format!("    ! skipped: {} is open ({}). Close it and restore again, or it would write its old settings back when it quits.",
+                app.name, open.join(", ")));
+            continue;
+        }
         let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
             if !allowed.contains(&rec.template) {

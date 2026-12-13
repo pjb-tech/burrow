@@ -28,7 +28,7 @@ pub struct Profile {
     pub apps: Vec<String>,
 }
 
-fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
+pub fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
     let mut c = Command::new(cmd);
     c.args(args);
     #[cfg(windows)]

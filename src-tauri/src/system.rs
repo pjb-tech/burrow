@@ -115,6 +115,29 @@ fn os_release() -> (String, String, Vec<String>) {
     (name, id, like)
 }
 
+/// The names in `names` that are running now (tasklist on Windows, /proc/*/comm on Linux, case-insensitive).
+pub fn running_programs(names: &[String]) -> Vec<String> {
+    if names.is_empty() {
+        return vec![];
+    }
+    let found: std::collections::HashSet<String> = if cfg!(windows) {
+        crate::apps::lines("tasklist", &["/fo", "csv", "/nh"]).iter()
+            .filter_map(|l| l.split("\",\"").next()).map(|n| n.trim_matches('"').to_lowercase()).collect()
+    } else {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter(|d| d.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
+            .filter_map(|d| std::fs::read_to_string(d.path().join("comm")).ok())
+            .map(|c| c.trim().to_lowercase()).collect()
+    };
+    names.iter().filter(|n| found.contains(&comm_name(n))).cloned().collect()
+}
+
+/// How a program name shows up in the process list: Linux cuts process names to 15 characters.
+fn comm_name(n: &str) -> String {
+    let n = n.to_lowercase();
+    if cfg!(windows) { n } else { n.chars().take(15).collect() }
+}
+
 pub fn detect() -> SystemInfo {
     let hostname = gethostname::gethostname().to_string_lossy().to_string();
     #[cfg(target_os = "linux")]
@@ -154,6 +177,23 @@ pub fn detect() -> SystemInfo {
         SystemInfo {
             os: std::env::consts::OS.into(), name: std::env::consts::OS.into(), id: String::new(), id_like: vec![],
             desktop: String::new(), managers: vec![], aur_helper: None, hostname, color: "#9370db".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_running_program() {
+        assert!(running_programs(&[]).is_empty());
+        assert!(running_programs(&["no-such-program-burrow".into()]).is_empty());
+        #[cfg(target_os = "linux")]
+        {
+            // this test's own process, by its name as the process list shows it
+            let me = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_uppercase();
+            assert_eq!(running_programs(&[me.clone()]), vec![me]);
         }
     }
 }
