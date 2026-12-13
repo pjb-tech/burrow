@@ -270,6 +270,58 @@ fn copy_file(src: &Path, target: &Path, rec: &mut EntryRecord, rel: &str, files:
     }
 }
 
+/// Which snapshots to keep (`created` stamps newest first): the newest `keep`, and besides those the newest of each
+/// of the last 7 days, 4 weeks and 6 months that have one, so backing up often doesn't push out last week's.
+fn to_keep(stamps: &[&str], keep: usize) -> std::collections::HashSet<String> {
+    let mut out: std::collections::HashSet<String> = stamps.iter().take(keep).map(|s| s.to_string()).collect();
+    let dated: Vec<(&str, jiff::civil::Date)> = stamps.iter()
+        .filter_map(|s| Some((*s, jiff::civil::Date::strptime("%Y-%m-%d", s.get(..10)?).ok()?))).collect();
+    type Key = fn(&jiff::civil::Date) -> (i16, i16);
+    let keys: [(usize, Key); 3] = [
+        (7, |d| (d.year(), d.day_of_year())),
+        (4, |d| (d.iso_week_date().year(), d.iso_week_date().week() as i16)),
+        (6, |d| (d.year(), d.month() as i16)),
+    ];
+    for (n, key) in keys {
+        let mut seen = std::collections::HashSet::new();
+        for (s, d) in &dated {
+            if seen.len() < n && seen.insert(key(d)) {
+                out.insert(s.to_string());
+            }
+        }
+    }
+    // a name that isn't a date isn't ours to delete
+    out.extend(stamps.iter().filter(|s| !dated.iter().any(|(d, _)| d == *s)).map(|s| s.to_string()));
+    out
+}
+
+/// Delete this PC's old snapshots. Worked out per app, so a snapshot goes only when none of its apps still needs it
+/// (an app you back up rarely keeps its copies). Incomplete snapshots never count as a good copy, and one stays until
+/// every app in it has a newer complete one.
+pub fn prune(dest: &Path, sys: &crate::system::SystemInfo, log: &dyn Fn(String)) {
+    let dir = host_dir(dest, sys);
+    let Ok(rd) = fs::read_dir(&dir) else { return };
+    let mut snaps: Vec<(String, PathBuf, Manifest)> = rd.filter_map(Result::ok)
+        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.path(), read_manifest(&e.path()).ok()?)))
+        .collect();
+    snaps.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut stay = std::collections::HashSet::new();
+    let ids: std::collections::BTreeSet<&String> = snaps.iter().flat_map(|s| s.2.apps.keys()).collect();
+    for id in ids {
+        let with: Vec<&(String, PathBuf, Manifest)> = snaps.iter().filter(|s| s.2.apps.contains_key(id)).collect();
+        let good: Vec<&str> = with.iter().filter(|s| s.2.failed == 0).map(|s| s.0.as_str()).collect();
+        stay.extend(to_keep(&good, 5));
+        // incomplete ones newer than this app's newest complete copy
+        stay.extend(with.iter().filter(|s| s.2.failed > 0 && good.first().is_none_or(|g| s.0.as_str() > *g)).map(|s| s.0.clone()));
+    }
+    for (name, path, _) in snaps.iter().filter(|s| !stay.contains(&s.0)) {
+        match fs::remove_dir_all(path) {
+            Ok(()) => log(format!("- removed the old snapshot {name} (newer ones are kept)")),
+            Err(e) => log(format!("! couldn't remove the old snapshot {name}: {e}")),
+        }
+    }
+}
+
 pub fn human(n: u64) -> String {
     let f = n as f64;
     if f < 1024.0 { format!("{n} B") } else if f < 1048576.0 { format!("{:.1} KB", f / 1024.0) }
@@ -450,6 +502,54 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_keeps_a_rare_apps_only_copy() {
+        let dest = std::env::temp_dir().join(format!("burrow-prune-{}", std::process::id()));
+        let sys = crate::system::SystemInfo { hostname: "pc".into(), os: "linux".into(), ..Default::default() };
+        let dir = host_dir(&dest, &sys);
+        let snap = |name: &str, app: &str, failed: usize| {
+            let p = dir.join(name);
+            fs::create_dir_all(&p).unwrap();
+            let apps = BTreeMap::from([(app.to_string(), vec![])]);
+            let m = Manifest { burrow_manifest: 1, host: "pc".into(), os: "linux".into(), system: "x".into(), created: name.into(), apps, failed };
+            fs::write(p.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        snap("2026-01-01_08-00-00", "rare", 0);
+        snap("2026-01-02_08-00-00", "often", 1); // incomplete, older than a complete one: goes
+        for i in 0..8 {
+            snap(&format!("2026-01-03_08-00-0{i}"), "often", 0);
+        }
+        snap("2026-01-04_08-00-00", "often", 1); // incomplete but the newest: stays
+        prune(&dest, &sys, &|_| {});
+        let left: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.contains(&"2026-01-01_08-00-00".into()), "the rare app's only copy stays");
+        assert!(!left.contains(&"2026-01-02_08-00-00".into()));
+        assert!(left.contains(&"2026-01-04_08-00-00".into()));
+        assert_eq!(left.len(), 1 + 5 + 1);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn history_keeps_newest_and_one_per_day_week_month() {
+        // 20 snapshots on 01-31-2026, then one a day back through December and November
+        let mut v: Vec<String> = (0..20).map(|i| format!("2026-01-31_10-00-{i:02}")).rev().collect();
+        let mut d = jiff::civil::date(2026, 1, 30);
+        while d >= jiff::civil::date(2025, 11, 1) {
+            v.push(format!("{}_09-00-00", d.strftime("%Y-%m-%d")));
+            d = d.yesterday().unwrap();
+        }
+        let refs: Vec<&str> = v.iter().map(String::as_str).collect();
+        let k = to_keep(&refs, 5);
+        for s in &v[..5] {
+            assert!(k.contains(s), "newest 5 kept");
+        }
+        assert!(!k.contains(&v[5]), "a 6th from the same day goes");
+        assert!(k.contains("2026-01-25_09-00-00"), "one a day for 7 days");
+        assert!(k.contains("2025-11-30_09-00-00"), "newest of an older month");
+        assert!(!k.contains("2025-11-15_09-00-00"));
+        assert!(to_keep(&["not-a-date"], 0).contains("not-a-date"));
+    }
 
     #[test]
     fn names_round_trip() {

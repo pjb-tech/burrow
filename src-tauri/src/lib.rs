@@ -141,6 +141,7 @@ async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::Snaps
         log(format!("=== Backing up {} app(s) ===", ids.len()));
         let found = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
         let snap = backup::create(&dest, &ids, sys(), &found, &log)?;
+        backup::prune(&dest, sys(), &log);
         for d in load_settings().destinations.iter().filter(|d| d.auto) {
             cloud::upload(&dest, d, &log);
         }
