@@ -118,6 +118,7 @@ fn os_release() -> (String, String, Vec<String>) {
 /// ($APPDIR, or another /.mount_ after a self-update) loses those entries, so system programs (terminals, xdg-open,
 /// package managers) don't load Burrow's bundled libraries and crash.
 pub fn cmd(prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut c = std::process::Command::new(prog);
     #[cfg(target_os = "linux")]
     {
