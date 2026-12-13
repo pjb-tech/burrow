@@ -72,8 +72,25 @@ fn backup_folder() -> Result<PathBuf, String> {
 
 /// Send a line to the log panel in the window, and to today's log file
 /// (~/.local/share/burrow/logs or %LOCALAPPDATA%\burrow\logs).
+fn logs_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs")
+}
+
+/// Log files older than 60 days are deleted, so the folder doesn't grow forever.
+fn clean_logs(dir: &std::path::Path, days: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let max = std::time::Duration::from_secs(days * 86_400);
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > max);
+        if old && n.starts_with("burrow-") && n.ends_with(".log") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
-    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs");
+    let dir = logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join(format!("burrow-{}.log", crate::now("%Y-%m-%d")));
     move |line: String| {
@@ -633,8 +650,26 @@ fn open_url(url: &str) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::thread::spawn(update::clean_old);
+    std::thread::spawn(|| clean_logs(&logs_dir(), 60));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // stay inside the screen's usable area (above the taskbar or panel), centered
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(Some(m)) = w.current_monitor() {
+                    let s = m.scale_factor();
+                    let wa = m.work_area();
+                    let (aw, ah) = (wa.size.width as f64 / s, wa.size.height as f64 / s);
+                    let (ww, wh) = (1100f64.min(aw - 40.0).max(880.0), 700f64.min(ah - 50.0).max(560.0));
+                    let _ = w.set_size(tauri::LogicalSize::new(ww, wh));
+                    let x = wa.position.x as f64 / s + (aw - ww) / 2.0;
+                    let y = wa.position.y as f64 / s + ((ah - wh) / 2.0).max(0.0);
+                    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
@@ -647,6 +682,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_logs_are_cleaned() {
+        let d = std::env::temp_dir().join(format!("burrow-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["burrow-old.log", "other.txt"] {
+            let f = std::fs::File::create(d.join(n)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400)).unwrap();
+        }
+        std::fs::write(d.join("burrow-new.log"), "x").unwrap();
+        super::clean_logs(&d, 60);
+        assert!(!d.join("burrow-old.log").exists());
+        assert!(d.join("burrow-new.log").exists() && d.join("other.txt").exists(), "new logs and other files stay");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn only_one_job_holds_the_lock() {
         let d = std::env::temp_dir().join(format!("burrow-lock-{}", std::process::id()));

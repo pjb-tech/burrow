@@ -287,8 +287,16 @@ fn elevate(lines: &[String], log: &dyn Fn(String)) -> bool {
     ok
 }
 
+/// PowerShell single-quoted string. PowerShell also ends a '...' string at curly quotes; doubling any of them escapes it.
 fn psq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out + "'"
 }
 
 fn ps_set(path: &str, name: &str, value: &str, dword: bool) -> String {
@@ -414,6 +422,11 @@ pub fn undo(t: &Tweak, log: &dyn Fn(String)) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn powershell_quotes_curly_apostrophes() {
+        assert_eq!(super::psq("Mom\u{2019}s 'pics'"), "'Mom\u{2019}\u{2019}s ''pics'''");
+    }
+
     #[test]
     fn ids_unique_and_described() {
         let all = super::all();
