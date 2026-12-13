@@ -95,7 +95,14 @@ jobs:
           cargo tauri --version
       - name: Build
         shell: bash
-        run: cargo tauri build
+        env:
+          # Burrow's own Google app (drive.file only), built in so adding Google Drive is just a browser sign-in.
+          # Without these secrets the build still works and asks for the user's own client ID.
+          BURROW_GOOGLE_CLIENT_ID: ${{ secrets.BURROW_GOOGLE_CLIENT_ID }}
+          BURROW_GOOGLE_CLIENT_SECRET: ${{ secrets.BURROW_GOOGLE_CLIENT_SECRET }}
+        run: |
+          [ -n "$BURROW_GOOGLE_CLIENT_ID" ] || echo "::warning::BURROW_GOOGLE_CLIENT_ID isn't set - this build asks for the user's own Google client ID"
+          cargo tauri build
       - name: Portable EXE (Windows)
         if: runner.os == 'Windows'
         shell: bash
