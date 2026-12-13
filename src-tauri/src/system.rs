@@ -193,7 +193,7 @@ mod tests {
         {
             // this test's own process, by its name as the process list shows it
             let me = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_uppercase();
-            assert_eq!(running_programs(&[me.clone()]), vec![me]);
+            assert_eq!(running_programs(std::slice::from_ref(&me)), vec![me]);
         }
     }
 }
