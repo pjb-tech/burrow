@@ -4,7 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Monitor {
