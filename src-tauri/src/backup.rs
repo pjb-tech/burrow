@@ -72,6 +72,44 @@ pub struct Manifest {
     /// as a good one.
     #[serde(default)]
     pub failed: usize,
+    /// the home folder at backup time, so a restore under another user name can fix paths inside settings files
+    #[serde(default)]
+    pub home: String,
+}
+
+/// The old home folder and this PC's, when they differ.
+fn home_swap(m: &Manifest) -> Option<(String, String)> {
+    let now = dirs::home_dir()?.to_string_lossy().into_owned();
+    (!m.home.is_empty() && m.home != now).then(|| (m.home.clone(), now))
+}
+
+/// A settings file's contents with the old home folder swapped for this PC's (also written with / or as escaped
+/// \\ in JSON). None when nothing changes: binary, big, or the old home isn't in it.
+fn swapped(stored: &Path, swap: Option<&(String, String)>) -> Option<Vec<u8>> {
+    let (old, new) = swap?;
+    if fs::metadata(stored).ok()?.len() > 4 << 20 {
+        return None;
+    }
+    let text = String::from_utf8(fs::read(stored).ok()?).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let mut out = text.clone();
+    let forms = |p: &str| [p.to_string(), p.replace('\\', "/"), p.replace('\\', "\\\\")];
+    for (o, n) in forms(old).iter().zip(forms(new).iter()) {
+        // only whole folder names: /home/al must not touch /home/alex
+        let re = regex_lite::Regex::new(&format!("{}([/\\\\\"'\\s]|$)", regex_lite::escape(o))).ok()?;
+        out = re.replace_all(&out, |c: &regex_lite::Captures| format!("{n}{}", &c[1])).into_owned();
+    }
+    (out != text).then(|| out.into_bytes())
+}
+
+/// SHA-256 of what a restore would write: the stored file, or its home-fixed version.
+fn wanted_sha(want: &str, fixed: &Option<Vec<u8>>) -> String {
+    match fixed {
+        Some(b) => hex::encode(Sha256::digest(b)),
+        None => want.to_string(),
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -199,6 +237,7 @@ fn fill(snap: &Path, created: String, ids: &[String], sys: &crate::system::Syste
     let mut manifest = Manifest {
         burrow_manifest: 1, host: sys.hostname.clone(), os: sys.os.clone(), system: sys.name.clone(),
         created: created.clone(), apps: BTreeMap::new(), failed: 0,
+        home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
     };
     let (mut files, mut bytes) = (0usize, 0u64);
     for id in ids {
@@ -406,6 +445,7 @@ fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str, all
 
 pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Result<Vec<AppPreview>, String> {
     let m = read_manifest(snap)?;
+    let swap = home_swap(&m);
     let mut out = vec![];
     for (id, recs) in &m.apps {
         if !ids.contains(id) {
@@ -428,8 +468,9 @@ pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Re
                     Ok(h) if &h == want => {}
                     _ => { p.damaged += 1; continue }
                 }
+                let goal = wanted_sha(want, &swapped(&stored, swap.as_ref()));
                 match sha256_file(&dst) {
-                    Ok(h) if &h == want => p.same += 1,
+                    Ok(h) if h == goal => p.same += 1,
                     Ok(_) => p.changed += 1,
                     Err(_) => p.new += 1,
                 }
@@ -443,6 +484,10 @@ pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Re
 /// Restore apps from a snapshot. What's on the PC now is copied to safety/ first; damaged files are skipped.
 pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: &dyn Fn(String)) -> Result<usize, String> {
     let m = read_manifest(snap)?;
+    let swap = home_swap(&m);
+    if let Some((old, new)) = &swap {
+        log(format!("• This backup was made in {old}: paths to it inside settings files become {new}"));
+    }
     let safety = snap.parent().ok_or("bad snapshot path")?.join("safety")
         .join(crate::now("%Y-%m-%d_%H-%M-%S"));
     let mut restored = 0;
@@ -474,7 +519,8 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                     log(format!("    ! {} is damaged or was changed after the backup - skipped", dst.display()));
                     continue;
                 }
-                if sha256_file(&dst).ok().as_deref() == Some(want.as_str()) {
+                let fixed = swapped(&stored, swap.as_ref());
+                if sha256_file(&dst).ok() == Some(wanted_sha(want, &fixed)) {
                     continue; // already the same
                 }
                 if dst.exists() {
@@ -487,8 +533,12 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                 if let Some(parent) = dst.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                match fs::copy(&stored, &dst) {
-                    Ok(_) => restored += 1,
+                let put = match &fixed {
+                    Some(b) => fs::write(&dst, b),
+                    None => fs::copy(&stored, &dst).map(|_| ()),
+                };
+                match put {
+                    Ok(()) => restored += 1,
                     Err(e) => log(format!("    ! {}: {e}", dst.display())),
                 }
             }
@@ -504,6 +554,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restore_swaps_the_old_home_folder() {
+        let f = std::env::temp_dir().join(format!("burrow-swap-{}.json", std::process::id()));
+        let swap = |old: &str, new: &str| Some((old.to_string(), new.to_string()));
+        fs::write(&f, r#"{"a": "/home/al/x", "b": "/home/alex/y", "c": "/home/al"}"#).unwrap();
+        let out = String::from_utf8(swapped(&f, swap("/home/al", "/home/bo").as_ref()).unwrap()).unwrap();
+        assert_eq!(out, r#"{"a": "/home/bo/x", "b": "/home/alex/y", "c": "/home/bo"}"#);
+        fs::write(&f, r#"{"p": "C:\\Users\\Al\\x", "q": "C:/Users/Al/y"}"#).unwrap();
+        let out = String::from_utf8(swapped(&f, swap(r"C:\Users\Al", r"C:\Users\Bo").as_ref()).unwrap()).unwrap();
+        assert_eq!(out, r#"{"p": "C:\\Users\\Bo\\x", "q": "C:/Users/Bo/y"}"#);
+        assert!(swapped(&f, None).is_none());
+        fs::write(&f, b"/home/al/\0binary").unwrap();
+        assert!(swapped(&f, swap("/home/al", "/home/bo").as_ref()).is_none());
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
     fn prune_keeps_a_rare_apps_only_copy() {
         let dest = std::env::temp_dir().join(format!("burrow-prune-{}", std::process::id()));
         let sys = crate::system::SystemInfo { hostname: "pc".into(), os: "linux".into(), ..Default::default() };
@@ -512,7 +578,7 @@ mod tests {
             let p = dir.join(name);
             fs::create_dir_all(&p).unwrap();
             let apps = BTreeMap::from([(app.to_string(), vec![])]);
-            let m = Manifest { burrow_manifest: 1, host: "pc".into(), os: "linux".into(), system: "x".into(), created: name.into(), apps, failed };
+            let m = Manifest { burrow_manifest: 1, host: "pc".into(), os: "linux".into(), system: "x".into(), created: name.into(), apps, failed, home: String::new() };
             fs::write(p.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         };
         snap("2026-01-01_08-00-00", "rare", 0);
@@ -574,7 +640,7 @@ mod tests {
         files.insert(".".to_string(), h);
         let mut apps = BTreeMap::new();
         apps.insert("discord".to_string(), vec![EntryRecord { template: target.clone(), kind: "file".into(), files }]);
-        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0 };
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0, home: String::new() };
         fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
 
         let ids = vec!["discord".to_string()];
