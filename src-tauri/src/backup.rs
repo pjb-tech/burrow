@@ -68,6 +68,53 @@ pub struct Manifest {
     pub system: String,
     pub created: String,
     pub apps: BTreeMap<String, Vec<EntryRecord>>,
+    /// files that couldn't be copied (full drive, locked file...). History cleanup never counts such a snapshot
+    /// as a good one.
+    #[serde(default)]
+    pub failed: usize,
+    /// the home folder at backup time, so a restore under another user name can fix paths inside settings files
+    #[serde(default)]
+    pub home: String,
+}
+
+/// The old home folder and this PC's, when they differ.
+fn home_swap(m: &Manifest) -> Option<(String, String)> {
+    let now = dirs::home_dir()?.to_string_lossy().into_owned();
+    // the backup folder isn't trusted: only a real home-like folder (absolute, at least two levels deep, like
+    // /home/name or C:\Users\Name), or a backup saying "/" would rewrite every path in every file
+    let p = Path::new(&m.home);
+    let deep = p.is_absolute() && p.components().filter(|c| matches!(c, Component::Normal(_))).count() >= 2;
+    let sane = deep && m.home.len() < 260 && !m.home.chars().any(char::is_control);
+    (sane && m.home != now).then(|| (m.home.clone(), now))
+}
+
+/// A settings file's contents with the old home folder swapped for this PC's (also written with / or as escaped
+/// \\ in JSON). None when nothing changes: binary, big, or the old home isn't in it.
+fn swapped(stored: &Path, swap: Option<&(String, String)>) -> Option<Vec<u8>> {
+    let (old, new) = swap?;
+    if fs::metadata(stored).ok()?.len() > 4 << 20 {
+        return None;
+    }
+    let text = String::from_utf8(fs::read(stored).ok()?).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let mut out = text.clone();
+    let forms = |p: &str| [p.to_string(), p.replace('\\', "/"), p.replace('\\', "\\\\")];
+    for (o, n) in forms(old).iter().zip(forms(new).iter()) {
+        // only whole folder names: /home/al must not touch /home/alex
+        let re = regex_lite::Regex::new(&format!("{}([/\\\\\"'\\s]|$)", regex_lite::escape(o))).ok()?;
+        out = re.replace_all(&out, |c: &regex_lite::Captures| format!("{n}{}", &c[1])).into_owned();
+    }
+    (out != text).then(|| out.into_bytes())
+}
+
+/// SHA-256 of what a restore would write: the stored file, or its home-fixed version.
+fn wanted_sha(want: &str, fixed: &Option<Vec<u8>>) -> String {
+    match fixed {
+        Some(b) => hex::encode(Sha256::digest(b)),
+        None => want.to_string(),
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -183,9 +230,19 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
     let created = crate::now("%Y-%m-%d_%H-%M-%S");
     let snap = host_dir(dest, sys).join(&created);
     fs::create_dir_all(&snap).map_err(|e| format!("can't create {}: {e}", snap.display()))?;
+    let r = fill(&snap, created, ids, sys, games, log);
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&snap); // no half-written snapshot left behind
+    }
+    r
+}
+
+fn fill(snap: &Path, created: String, ids: &[String], sys: &crate::system::SystemInfo, games: &[GameFound],
+        log: &dyn Fn(String)) -> Result<SnapshotInfo, String> {
     let mut manifest = Manifest {
         burrow_manifest: 1, host: sys.hostname.clone(), os: sys.os.clone(), system: sys.name.clone(),
-        created: created.clone(), apps: BTreeMap::new(),
+        created: created.clone(), apps: BTreeMap::new(), failed: 0,
+        home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
     };
     let (mut files, mut bytes) = (0usize, 0u64);
     for id in ids {
@@ -203,9 +260,12 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
             if src.is_file() {
                 fs::create_dir_all(&out).map_err(|e| e.to_string())?;
                 let target = out.join(enc(&src.file_name().unwrap_or_default().to_string_lossy()));
-                copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
+                manifest.failed += copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
             } else {
                 for entry in walkdir::WalkDir::new(&src).follow_links(false).into_iter().filter_map(Result::ok) {
+                    if crate::cancelled() {
+                        return Err("Stopped - this backup wasn't saved. Your older snapshots are kept.".into());
+                    }
                     if !entry.file_type().is_file() {
                         continue;
                     }
@@ -218,7 +278,7 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
                     if let Some(parent) = target.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
-                    copy_file(entry.path(), &target, &mut rec, &stored.join("/"), &mut files, &mut bytes, log);
+                    manifest.failed += copy_file(entry.path(), &target, &mut rec, &stored.join("/"), &mut files, &mut bytes, log);
                 }
             }
             log(format!("    + {} ({} file(s))", src.display(), rec.files.len()));
@@ -229,27 +289,83 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
         }
     }
     if manifest.apps.is_empty() {
-        let _ = fs::remove_dir_all(&snap);
         return Err("nothing to back up - none of the selected apps have settings on this PC".into());
     }
     fs::write(snap.join("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap())
         .map_err(|e| format!("can't write manifest: {e}"))?;
     log(format!("Saved snapshot {created}: {files} file(s), {}", human(bytes)));
+    if manifest.failed > 0 {
+        log(format!("! {} file(s) couldn't be copied, so this snapshot is incomplete. Your older snapshots are kept.", manifest.failed));
+    }
     Ok(SnapshotInfo { path: snap.to_string_lossy().into(), created, host: manifest.host, os: manifest.os,
         system: manifest.system, apps: manifest.apps.keys().cloned().collect(), files, bytes })
 }
 
 fn copy_file(src: &Path, target: &Path, rec: &mut EntryRecord, rel: &str, files: &mut usize, bytes: &mut u64,
-             log: &dyn Fn(String)) {
-    match fs::copy(src, target) {
-        Ok(n) => {
-            if let Ok(h) = sha256_file(target) {
-                rec.files.insert(rel.to_string(), h);
-                *files += 1;
-                *bytes += n;
+             log: &dyn Fn(String)) -> usize {
+    match fs::copy(src, target).and_then(|n| Ok((n, sha256_file(target)?))) {
+        Ok((n, h)) => {
+            rec.files.insert(rel.to_string(), h);
+            *files += 1;
+            *bytes += n;
+            0
+        }
+        Err(e) => {
+            log(format!("    ! couldn't copy {}: {e}", src.display()));
+            1
+        }
+    }
+}
+
+/// Which snapshots to keep (`created` stamps newest first): the newest `keep`, and besides those the newest of each
+/// of the last 7 days, 4 weeks and 6 months that have one, so backing up often doesn't push out last week's.
+fn to_keep(stamps: &[&str], keep: usize) -> std::collections::HashSet<String> {
+    let mut out: std::collections::HashSet<String> = stamps.iter().take(keep).map(|s| s.to_string()).collect();
+    let dated: Vec<(&str, jiff::civil::Date)> = stamps.iter()
+        .filter_map(|s| Some((*s, jiff::civil::Date::strptime("%Y-%m-%d", s.get(..10)?).ok()?))).collect();
+    type Key = fn(&jiff::civil::Date) -> (i16, i16);
+    let keys: [(usize, Key); 3] = [
+        (7, |d| (d.year(), d.day_of_year())),
+        (4, |d| (d.iso_week_date().year(), d.iso_week_date().week() as i16)),
+        (6, |d| (d.year(), d.month() as i16)),
+    ];
+    for (n, key) in keys {
+        let mut seen = std::collections::HashSet::new();
+        for (s, d) in &dated {
+            if seen.len() < n && seen.insert(key(d)) {
+                out.insert(s.to_string());
             }
         }
-        Err(e) => log(format!("    ! couldn't copy {}: {e}", src.display())),
+    }
+    // a name that isn't a date isn't ours to delete
+    out.extend(stamps.iter().filter(|s| !dated.iter().any(|(d, _)| d == *s)).map(|s| s.to_string()));
+    out
+}
+
+/// Delete this PC's old snapshots. Worked out per app, so a snapshot goes only when none of its apps still needs it
+/// (an app you back up rarely keeps its copies). Incomplete snapshots never count as a good copy, and one stays until
+/// every app in it has a newer complete one.
+pub fn prune(dest: &Path, sys: &crate::system::SystemInfo, log: &dyn Fn(String)) {
+    let dir = host_dir(dest, sys);
+    let Ok(rd) = fs::read_dir(&dir) else { return };
+    let mut snaps: Vec<(String, PathBuf, Manifest)> = rd.filter_map(Result::ok)
+        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.path(), read_manifest(&e.path()).ok()?)))
+        .collect();
+    snaps.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut stay = std::collections::HashSet::new();
+    let ids: std::collections::BTreeSet<&String> = snaps.iter().flat_map(|s| s.2.apps.keys()).collect();
+    for id in ids {
+        let with: Vec<&(String, PathBuf, Manifest)> = snaps.iter().filter(|s| s.2.apps.contains_key(id)).collect();
+        let good: Vec<&str> = with.iter().filter(|s| s.2.failed == 0).map(|s| s.0.as_str()).collect();
+        stay.extend(to_keep(&good, 5));
+        // incomplete ones newer than this app's newest complete copy
+        stay.extend(with.iter().filter(|s| s.2.failed > 0 && good.first().is_none_or(|g| s.0.as_str() > *g)).map(|s| s.0.clone()));
+    }
+    for (name, path, _) in snaps.iter().filter(|s| !stay.contains(&s.0)) {
+        match fs::remove_dir_all(path) {
+            Ok(()) => log(format!("- removed the old snapshot {name} (newer ones are kept)")),
+            Err(e) => log(format!("! couldn't remove the old snapshot {name}: {e}")),
+        }
     }
 }
 
@@ -293,6 +409,12 @@ pub struct AppPreview {
     /// entries whose destination isn't a location Burrow knows for this item - never restored
     pub blocked: usize,
     pub targets: Vec<String>,
+    /// programs of this app that are open now - it must be closed before its settings can be restored
+    pub running: Vec<String>,
+}
+
+fn running(id: &str) -> Vec<String> {
+    catalog::find(id).map(|a| crate::system::running_programs(&a.close)).unwrap_or_default()
 }
 
 fn read_manifest(snap: &Path) -> Result<Manifest, String> {
@@ -329,15 +451,54 @@ fn locate(snap: &Path, app: &Item, idx: usize, rec: &EntryRecord, rel: &str, all
     Some((stored, dst))
 }
 
+/// Check every file in every snapshot listed: still there, readable, and its SHA-256 unchanged since the backup.
+/// Returns the problems found (empty = all good); `log` gets one line per snapshot.
+pub fn verify(snaps: &[PathBuf], log: &dyn Fn(String)) -> Vec<String> {
+    let mut bad = vec![];
+    for snap in snaps {
+        let name = snap.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let m = match read_manifest(snap) {
+            Ok(m) => m,
+            Err(e) => { bad.push(format!("{name}: {e}")); continue }
+        };
+        let (mut ok, before) = (0usize, bad.len());
+        for (id, recs) in &m.apps {
+            for (idx, rec) in recs.iter().enumerate() {
+                let root = snap.join(enc(id)).join(idx.to_string());
+                for (rel, want) in &rec.files {
+                    let stored = if rec.kind == "file" {
+                        let file = rec.template.rsplit(['/', '\\']).next().unwrap_or_default();
+                        root.join(enc(file))
+                    } else if safe_rel(rel) {
+                        root.join(rel)
+                    } else {
+                        bad.push(format!("{name}: {id}: unsafe path {rel}"));
+                        continue;
+                    };
+                    match sha256_file(&stored) {
+                        Ok(h) if &h == want => ok += 1,
+                        Ok(_) => bad.push(format!("{name}: {} was changed after the backup", stored.display())),
+                        Err(e) => bad.push(format!("{name}: {} can't be read ({e})", stored.display())),
+                    }
+                }
+            }
+        }
+        let n = bad.len() - before;
+        log(if n == 0 { format!("+ {name}: all {ok} file(s) OK") } else { format!("! {name}: {n} problem(s), {ok} file(s) OK") });
+    }
+    bad
+}
+
 pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Result<Vec<AppPreview>, String> {
     let m = read_manifest(snap)?;
+    let swap = home_swap(&m);
     let mut out = vec![];
     for (id, recs) in &m.apps {
         if !ids.contains(id) {
             continue;
         }
         let Some(app) = label(id) else { continue };
-        let mut p = AppPreview { id: id.clone(), name: app.name.clone(), ..Default::default() };
+        let mut p = AppPreview { id: id.clone(), name: app.name.clone(), running: running(id), ..Default::default() };
         let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
             if !allowed.contains(&rec.template) {
@@ -353,8 +514,9 @@ pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Re
                     Ok(h) if &h == want => {}
                     _ => { p.damaged += 1; continue }
                 }
+                let goal = wanted_sha(want, &swapped(&stored, swap.as_ref()));
                 match sha256_file(&dst) {
-                    Ok(h) if &h == want => p.same += 1,
+                    Ok(h) if h == goal => p.same += 1,
                     Ok(_) => p.changed += 1,
                     Err(_) => p.new += 1,
                 }
@@ -368,6 +530,10 @@ pub fn preview(snap: &Path, ids: &[String], os: &str, games: &[GameFound]) -> Re
 /// Restore apps from a snapshot. What's on the PC now is copied to safety/ first; damaged files are skipped.
 pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: &dyn Fn(String)) -> Result<usize, String> {
     let m = read_manifest(snap)?;
+    let swap = home_swap(&m);
+    if let Some((old, new)) = &swap {
+        log(format!("• This backup was made in {old}: paths to it inside settings files become {new}"));
+    }
     let safety = snap.parent().ok_or("bad snapshot path")?.join("safety")
         .join(crate::now("%Y-%m-%d_%H-%M-%S"));
     let mut restored = 0;
@@ -377,6 +543,12 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
         }
         let Some(app) = label(id) else { continue };
         log(format!("• {}", app.name));
+        let open = running(id);
+        if !open.is_empty() {
+            log(format!("    ! skipped: {} is open ({}). Close it and restore again, or it would write its old settings back when it quits.",
+                app.name, open.join(", ")));
+            continue;
+        }
         let allowed = allowed_templates(id, os, games);
         for (idx, rec) in recs.iter().enumerate() {
             if !allowed.contains(&rec.template) {
@@ -385,6 +557,10 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                 continue;
             }
             for (rel, want) in &rec.files {
+                if crate::cancelled() {
+                    log(format!("! Stopped after {restored} file(s). Replaced files were saved to {}", safety.display()));
+                    return Ok(restored);
+                }
                 let Some((stored, dst)) = locate(snap, &app, idx, rec, rel, &allowed) else {
                     log(format!("    ! unsafe path in the backup, skipped: {rel}"));
                     continue;
@@ -393,7 +569,8 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                     log(format!("    ! {} is damaged or was changed after the backup - skipped", dst.display()));
                     continue;
                 }
-                if sha256_file(&dst).ok().as_deref() == Some(want.as_str()) {
+                let fixed = swapped(&stored, swap.as_ref());
+                if sha256_file(&dst).ok() == Some(wanted_sha(want, &fixed)) {
                     continue; // already the same
                 }
                 if dst.exists() {
@@ -406,8 +583,12 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                 if let Some(parent) = dst.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                match fs::copy(&stored, &dst) {
-                    Ok(_) => restored += 1,
+                let put = match &fixed {
+                    Some(b) => fs::write(&dst, b),
+                    None => fs::copy(&stored, &dst).map(|_| ()),
+                };
+                match put {
+                    Ok(()) => restored += 1,
                     Err(e) => log(format!("    ! {}: {e}", dst.display())),
                 }
             }
@@ -421,6 +602,99 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_home_folders_in_a_backup_are_ignored() {
+        let m = |home: &str| Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(),
+            created: "x".into(), apps: BTreeMap::new(), failed: 0, home: home.into() };
+        for bad in ["", "/", "/home", "relative/path", "/home/a\nb"] {
+            assert!(home_swap(&m(bad)).is_none(), "{bad:?}");
+        }
+        #[cfg(unix)]
+        assert!(home_swap(&m("/home/someone-else")).is_some());
+    }
+
+    #[test]
+    fn restore_swaps_the_old_home_folder() {
+        let f = std::env::temp_dir().join(format!("burrow-swap-{}.json", std::process::id()));
+        let swap = |old: &str, new: &str| Some((old.to_string(), new.to_string()));
+        fs::write(&f, r#"{"a": "/home/al/x", "b": "/home/alex/y", "c": "/home/al"}"#).unwrap();
+        let out = String::from_utf8(swapped(&f, swap("/home/al", "/home/bo").as_ref()).unwrap()).unwrap();
+        assert_eq!(out, r#"{"a": "/home/bo/x", "b": "/home/alex/y", "c": "/home/bo"}"#);
+        fs::write(&f, r#"{"p": "C:\\Users\\Al\\x", "q": "C:/Users/Al/y"}"#).unwrap();
+        let out = String::from_utf8(swapped(&f, swap(r"C:\Users\Al", r"C:\Users\Bo").as_ref()).unwrap()).unwrap();
+        assert_eq!(out, r#"{"p": "C:\\Users\\Bo\\x", "q": "C:/Users/Bo/y"}"#);
+        assert!(swapped(&f, None).is_none());
+        fs::write(&f, b"/home/al/\0binary").unwrap();
+        assert!(swapped(&f, swap("/home/al", "/home/bo").as_ref()).is_none());
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn verify_finds_changed_and_missing_files() {
+        let snap = std::env::temp_dir().join(format!("burrow-verify-{}", std::process::id()));
+        let root = snap.join("app").join("0");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/a.txt"), "a").unwrap();
+        fs::write(root.join("b.txt"), "b").unwrap();
+        let sha = |t: &str| hex::encode(Sha256::digest(t.as_bytes()));
+        let files = BTreeMap::from([("sub/a.txt".into(), sha("a")), ("b.txt".into(), sha("changed")), ("gone.txt".into(), sha("x"))]);
+        let apps = BTreeMap::from([("app".to_string(), vec![EntryRecord { template: "{config}/app".into(), kind: "dir".into(), files }])]);
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0, home: String::new() };
+        fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let bad = verify(std::slice::from_ref(&snap), &|_| {});
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad.iter().any(|b| b.contains("b.txt was changed")) && bad.iter().any(|b| b.contains("gone.txt can't be read")));
+        let _ = fs::remove_dir_all(&snap);
+    }
+
+    #[test]
+    fn prune_keeps_a_rare_apps_only_copy() {
+        let dest = std::env::temp_dir().join(format!("burrow-prune-{}", std::process::id()));
+        let sys = crate::system::SystemInfo { hostname: "pc".into(), os: "linux".into(), ..Default::default() };
+        let dir = host_dir(&dest, &sys);
+        let snap = |name: &str, app: &str, failed: usize| {
+            let p = dir.join(name);
+            fs::create_dir_all(&p).unwrap();
+            let apps = BTreeMap::from([(app.to_string(), vec![])]);
+            let m = Manifest { burrow_manifest: 1, host: "pc".into(), os: "linux".into(), system: "x".into(), created: name.into(), apps, failed, home: String::new() };
+            fs::write(p.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        snap("2026-01-01_08-00-00", "rare", 0);
+        snap("2026-01-02_08-00-00", "often", 1); // incomplete, older than a complete one: goes
+        for i in 0..8 {
+            snap(&format!("2026-01-03_08-00-0{i}"), "often", 0);
+        }
+        snap("2026-01-04_08-00-00", "often", 1); // incomplete but the newest: stays
+        prune(&dest, &sys, &|_| {});
+        let left: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.contains(&"2026-01-01_08-00-00".into()), "the rare app's only copy stays");
+        assert!(!left.contains(&"2026-01-02_08-00-00".into()));
+        assert!(left.contains(&"2026-01-04_08-00-00".into()));
+        assert_eq!(left.len(), 1 + 5 + 1);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn history_keeps_newest_and_one_per_day_week_month() {
+        // 20 snapshots on 01-31-2026, then one a day back through December and November
+        let mut v: Vec<String> = (0..20).map(|i| format!("2026-01-31_10-00-{i:02}")).rev().collect();
+        let mut d = jiff::civil::date(2026, 1, 30);
+        while d >= jiff::civil::date(2025, 11, 1) {
+            v.push(format!("{}_09-00-00", d.strftime("%Y-%m-%d")));
+            d = d.yesterday().unwrap();
+        }
+        let refs: Vec<&str> = v.iter().map(String::as_str).collect();
+        let k = to_keep(&refs, 5);
+        for s in &v[..5] {
+            assert!(k.contains(s), "newest 5 kept");
+        }
+        assert!(!k.contains(&v[5]), "a 6th from the same day goes");
+        assert!(k.contains("2026-01-25_09-00-00"), "one a day for 7 days");
+        assert!(k.contains("2025-11-30_09-00-00"), "newest of an older month");
+        assert!(!k.contains("2025-11-15_09-00-00"));
+        assert!(to_keep(&["not-a-date"], 0).contains("not-a-date"));
+    }
 
     #[test]
     fn names_round_trip() {
@@ -445,7 +719,7 @@ mod tests {
         files.insert(".".to_string(), h);
         let mut apps = BTreeMap::new();
         apps.insert("discord".to_string(), vec![EntryRecord { template: target.clone(), kind: "file".into(), files }]);
-        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps };
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0, home: String::new() };
         fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
 
         let ids = vec!["discord".to_string()];

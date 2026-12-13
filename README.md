@@ -56,7 +56,9 @@ Reporting a security problem: [SECURITY.md](SECURITY.md). Building, checks and r
 
 ## What Burrow connects to
 
-Burrow has no accounts, ads, analytics or telemetry. It only goes online for these things:
+**Burrow doesn't collect, send or keep any information about you.** It has no accounts, ads, analytics, telemetry or
+server of its own: your backups stay in the folder you choose, and in online services only if you add them yourself.
+It only goes online for these things, and nothing about you or your files goes with them:
 
 | When | Where |
 |---|---|
@@ -69,16 +71,18 @@ Burrow has no accounts, ads, analytics or telemetry. It only goes online for the
 
 ## Building from source
 
-Requirements: Rust 1.85+ and the Tauri CLI (`cargo install tauri-cli` or your distro's `cargo-tauri`
+Requirements: Rust 1.89+, Node.js 20.19+ (for the window) and the Tauri CLI (`cargo install tauri-cli` or your distro's `cargo-tauri`
 package). On Linux you also need WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-dev` on
 Debian/Ubuntu, `webkit2gtk4.1-devel` on Fedora).
 
 ```bash
+npm --prefix web ci  # once: the window's packages
 cargo tauri dev      # run it
 cargo tauri build    # build an installer / AppImage
 ```
 
-The interface is plain HTML, CSS and JavaScript in `ui/`; there is no Node.js build step.
+The window is React + TypeScript in `web/` (built with Vite into `web/dist`, which `cargo tauri build` does for you).
+`npm --prefix web run dev` opens it in a browser with made-up data, for design work.
 
 ## License
 

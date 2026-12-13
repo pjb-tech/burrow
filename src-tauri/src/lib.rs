@@ -42,6 +42,28 @@ fn settings_file() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("settings.json")
 }
 
+/// One backup, restore or transfer at a time, across every open Burrow window. The OS holds the lock on busy.lock
+/// until the job ends or Burrow quits (even after a crash), so it never goes stale.
+struct Busy(#[allow(dead_code)] std::fs::File);
+
+impl Busy {
+    fn take() -> Result<Busy, String> {
+        Self::take_in(&settings_file().with_file_name(""))
+    }
+    fn take_in(dir: &std::path::Path) -> Result<Busy, String> {
+        let _ = std::fs::create_dir_all(dir);
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("busy.lock"))
+            .map_err(|e| format!("couldn't create Burrow's lock file: {e}"))?;
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Err("Something is still running - wait for it to finish.".into()),
+            _ => {
+                CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+                Ok(Busy(f))
+            } // a file system that can't lock at all mustn't stop every backup
+        }
+    }
+}
+
 fn load_settings() -> Settings {
     std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
@@ -53,8 +75,25 @@ fn backup_folder() -> Result<PathBuf, String> {
 
 /// Send a line to the log panel in the window, and to today's log file
 /// (~/.local/share/burrow/logs or %LOCALAPPDATA%\burrow\logs).
+fn logs_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs")
+}
+
+/// Log files older than 60 days are deleted, so the folder doesn't grow forever.
+fn clean_logs(dir: &std::path::Path, days: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let max = std::time::Duration::from_secs(days * 86_400);
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > max);
+        if old && n.starts_with("burrow-") && n.ends_with(".log") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn logger(app: &AppHandle) -> impl Fn(String) + '_ {
-    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("burrow").join("logs");
+    let dir = logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join(format!("burrow-{}.log", crate::now("%Y-%m-%d")));
     move |line: String| {
@@ -114,17 +153,42 @@ async fn backup_candidates() -> Vec<backup::BackupCandidate> {
 
 #[tauri::command]
 async fn backup_create(app: AppHandle, ids: Vec<String>) -> Result<backup::SnapshotInfo, String> {
+    let busy = Busy::take()?;
     let dest = backup_folder()?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
         log(format!("=== Backing up {} app(s) ===", ids.len()));
         let found = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
         let snap = backup::create(&dest, &ids, sys(), &found, &log)?;
-        for d in load_settings().destinations.iter().filter(|d| d.auto) {
-            cloud::upload(&dest, d, &log);
-        }
+        backup::prune(&dest, sys(), &log);
+        let auto: Vec<cloud::Destination> = load_settings().destinations.into_iter().filter(|d| d.auto).collect();
+        remember_uploads(cloud::upload_all(&dest, &auto, &log));
         Ok(snap)
     }).await.map_err(|e| e.to_string())?
+}
+
+/// Save which snapshots each online backup has now.
+fn remember_uploads(got: Vec<(String, Vec<String>)>) {
+    if got.is_empty() {
+        return;
+    }
+    let mut s = load_settings();
+    for (remote, snaps) in got {
+        if let Some(d) = s.destinations.iter_mut().find(|d| d.remote == remote) {
+            d.uploaded.extend(snaps);
+            d.uploaded.sort();
+            d.uploaded.dedup();
+        }
+    }
+    let _ = save_settings(&s);
+}
+
+/// After Google Drive's sign-in changed, the new sign-in can't see the old uploads: send everything again.
+fn forget_google_uploads() {
+    let mut s = load_settings();
+    s.destinations.iter_mut().filter(|d| d.remote.starts_with("burrow-gdrive")).for_each(|d| d.uploaded.clear());
+    let _ = save_settings(&s);
 }
 
 #[tauri::command]
@@ -166,6 +230,20 @@ fn games_for(ids: &[String], log: &dyn Fn(String)) -> Vec<games::GameFound> {
     }
 }
 
+/// Test my backups: every snapshot listed for this OS, checked file by file.
+#[tauri::command]
+async fn backup_test(app: AppHandle) -> Result<Vec<String>, String> {
+    let dest = backup_folder()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = logger(&app);
+        let snaps: Vec<PathBuf> = backup::list(&dest, sys()).into_iter().map(|s| PathBuf::from(s.path)).collect();
+        log(format!("=== Testing {} snapshot(s) ===", snaps.len()));
+        let bad = backup::verify(&snaps, &log);
+        log(if bad.is_empty() { "All backups are complete and unchanged.".into() } else { format!("! {} problem(s) found - see above.", bad.len()) });
+        bad
+    }).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn restore_preview(app: AppHandle, path: String, ids: Vec<String>) -> Result<Vec<backup::AppPreview>, String> {
     let snap = snapshot_path(&path)?;
@@ -177,8 +255,10 @@ async fn restore_preview(app: AppHandle, path: String, ids: Vec<String>) -> Resu
 
 #[tauri::command]
 async fn restore(app: AppHandle, path: String, ids: Vec<String>) -> Result<usize, String> {
+    let busy = Busy::take()?;
     let snap = snapshot_path(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
         log(format!("=== Restoring {} app(s) ===", ids.len()));
         let found = games_for(&ids, &log);
@@ -250,7 +330,12 @@ async fn games_scan(app: AppHandle) -> Result<Vec<games::GameFound>, String> {
 }
 
 // ---------- OS images
-static IMG_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Stop button: image and update downloads, uploads, backups and restores check it.
+pub(crate) static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn cancelled() -> bool {
+    CANCEL.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[tauri::command]
 fn images_list() -> Vec<images::Image> {
@@ -273,12 +358,12 @@ async fn image_download(app: AppHandle, id: String, folder: String) -> Result<im
     if !dir.is_dir() {
         return Err(format!("{folder} isn't a folder"));
     }
-    IMG_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log("=== Downloading an OS image ===".into());
         let prog = |done: u64, total: u64, label: String| { let _ = app.emit("progress", (done, total, label)); };
-        let r = images::download(&id, &dir, &log, &prog, &IMG_CANCEL);
+        let r = images::download(&id, &dir, &log, &prog, &CANCEL);
         let _ = app.emit("progress", (1u64, 1u64, "hide".to_string()));
         if let Err(e) = &r {
             log(format!("! {e}"));
@@ -289,7 +374,7 @@ async fn image_download(app: AppHandle, id: String, folder: String) -> Result<im
 
 #[tauri::command]
 fn image_cancel() {
-    IMG_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Opens only the official pages listed in the image list (never an arbitrary URL from the page).
@@ -307,9 +392,9 @@ fn open_folder(path: String) -> Result<(), String> {
     }
     let dir = if p.is_dir() { p } else { p.parent().map(|x| x.to_path_buf()).ok_or("bad path")? };
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(&dir).spawn();
+    let r = crate::system::cmd("explorer").arg(&dir).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(&dir).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(&dir).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -342,12 +427,12 @@ async fn check_update() -> Result<UpdateInfo, String> {
 /// Downloads the new version, checks it against the release's SHA256SUMS.txt and puts it in place.
 #[tauri::command]
 async fn update_install(app: AppHandle) -> Result<update::Ready, String> {
-    IMG_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log("=== Updating Burrow ===".into());
         let prog = |done: u64, total: u64, label: String| { let _ = app.emit("progress", (done, total, label)); };
-        let r = update::install(&log, &prog, &IMG_CANCEL);
+        let r = update::install(&log, &prog, &CANCEL);
         let _ = app.emit("progress", (1u64, 1u64, "hide".to_string()));
         if let Err(e) = &r {
             log(format!("! {e}"));
@@ -381,9 +466,9 @@ fn open_licenses() -> Result<(), String> {
     let file = dir.join("third-party-licenses.html");
     std::fs::write(&file, HTML).map_err(|e| e.to_string())?;
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(&file).spawn();
+    let r = crate::system::cmd("explorer").arg(&file).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(&file).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(&file).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -451,6 +536,10 @@ struct CloudStatus {
     rclone: bool,
     providers: Vec<cloud::Provider>,
     destinations: Vec<cloud::Destination>,
+    /// Google Drive sign-in: "none", "shared" (rclone's retired app: offer the switch) or "own"
+    google: &'static str,
+    /// this build has Burrow's own Google app built in (no client ID to paste)
+    google_builtin: bool,
 }
 
 #[tauri::command]
@@ -460,11 +549,13 @@ fn cloud_status() -> CloudStatus {
     // forget destinations whose rclone remote was removed outside Burrow (Proton Drive doesn't use rclone)
     let dests = load_settings().destinations.into_iter()
         .filter(|d| d.remote == cloud::proton::REMOTE || !have || remotes.contains(&d.remote)).collect();
-    CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests }
+    CloudStatus { rclone: have, providers: cloud::PROVIDERS.to_vec(), destinations: dests, google: cloud::google_state(),
+        google_builtin: cloud::google_builtin() }
 }
 
 #[tauri::command]
-async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>) -> Result<cloud::Destination, String> {
+async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>, client_id: Option<String>,
+                   client_secret: Option<String>) -> Result<cloud::Destination, String> {
     let p = cloud::PROVIDERS.iter().find(|p| p.id == provider).ok_or("unknown service")?.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
@@ -478,6 +569,14 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
         if cloud::remotes().contains(&base) && !cloud::usable(&base) {
             log(format!("- the saved {} sign-in doesn't work (unfinished or expired) - signing in again", p.name));
             let _ = cloud::remove(&base);
+        }
+        if p.id == "gdrive" && (!cloud::remotes().contains(&base) || cloud::google_state() == "shared") {
+            let own = client_id.as_deref().filter(|i| !i.trim().is_empty()).map(|i| (i, client_secret.as_deref().unwrap_or("")));
+            if let Err(e) = cloud::google_signin(own, &log) {
+                log(format!("! {e}"));
+                return Err(e);
+            }
+            forget_google_uploads();
         }
         if !cloud::remotes().contains(&base) {
             log(format!("• Signing in to {} - a terminal window opens. {}", p.name, p.hint));
@@ -493,13 +592,27 @@ async fn cloud_add(app: AppHandle, provider: String, passphrase: Option<String>)
             Some(pw) => (cloud::add_encryption(&base, &pw)?, true),
             None => (base, false),
         };
-        let d = cloud::Destination { remote, provider: p.name.to_string(), encrypted, auto: true };
+        let d = cloud::Destination { remote, provider: p.name.to_string(), encrypted, auto: true, uploaded: vec![] };
         let mut s = load_settings();
         s.destinations.retain(|x| x.remote != d.remote);
         s.destinations.push(d.clone());
         save_settings(&s)?;
         log(format!("+ {} added{} - new backups upload there automatically", p.name, if encrypted { " (encrypted)" } else { "" }));
         Ok(d)
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Switch an existing Google Drive setup from rclone's retired shared app to Burrow's (or your own) Google app.
+#[tauri::command]
+async fn cloud_google_switch(app: AppHandle, client_id: Option<String>, client_secret: Option<String>) -> Result<(), String> {
+    let busy = Busy::take()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        let log = logger(&app);
+        let own = client_id.as_deref().filter(|i| !i.trim().is_empty()).map(|i| (i, client_secret.as_deref().unwrap_or("")));
+        cloud::google_signin(own, &log).inspect_err(|e| log(format!("! {e}")))?;
+        forget_google_uploads();
+        Ok(())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -524,7 +637,7 @@ fn add_proton(log: &dyn Fn(String)) -> Result<cloud::Destination, String> {
     if cloud::rclone().is_some() && cloud::remotes().iter().any(|r| r.starts_with("burrow-proton")) {
         let _ = cloud::remove("burrow-proton");
     }
-    let d = cloud::Destination { remote: cloud::proton::REMOTE.into(), provider: "Proton Drive".into(), encrypted: true, auto: true };
+    let d = cloud::Destination { remote: cloud::proton::REMOTE.into(), provider: "Proton Drive".into(), encrypted: true, auto: true, uploaded: vec![] };
     let mut s = load_settings();
     s.destinations.retain(|x| !x.remote.starts_with("burrow-proton"));
     s.destinations.push(d.clone());
@@ -571,12 +684,16 @@ fn cloud_set_auto(remote: String, auto: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn cloud_transfer(app: AppHandle, remote: String, up: bool) -> Result<bool, String> {
+    let busy = Busy::take()?;
     own_remote(&remote)?;
     let dest = backup_folder()?;
     let d = load_settings().destinations.into_iter().find(|d| d.remote == remote).ok_or("unknown destination")?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         let log = logger(&app);
-        Ok(if up { cloud::upload(&dest, &d, &log) } else { cloud::download(&dest, &d, &log) })
+        // "Upload now" sends everything (files already there are skipped by the service)
+        Ok(if up { cloud::upload(&dest, &d, &[], &log).map(|got| remember_uploads(vec![(d.remote.clone(), got)])).is_some() }
+           else { cloud::download(&dest, &d, &log) })
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -588,7 +705,7 @@ fn syncthing_open() -> Result<(), String> {
     }
     let running = std::net::TcpStream::connect_timeout(&"127.0.0.1:8384".parse().unwrap(), std::time::Duration::from_millis(300)).is_ok();
     if !running {
-        let mut c = std::process::Command::new("syncthing");
+        let mut c = crate::system::cmd("syncthing");
         c.args(["serve", "--no-browser"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         c.spawn().map_err(|e| format!("couldn't start Syncthing: {e}"))?;
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -598,22 +715,40 @@ fn syncthing_open() -> Result<(), String> {
 
 fn open_url(url: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let r = std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn();
+    let r = crate::system::cmd("cmd").args(["/c", "start", "", url]).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(url).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::thread::spawn(update::clean_old);
+    std::thread::spawn(|| clean_logs(&logs_dir(), 60));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // stay inside the screen's usable area (above the taskbar or panel), centered
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(Some(m)) = w.current_monitor() {
+                    let s = m.scale_factor();
+                    let wa = m.work_area();
+                    let (aw, ah) = (wa.size.width as f64 / s, wa.size.height as f64 / s);
+                    let (ww, wh) = (1100f64.min(aw - 40.0).max(880.0), 700f64.min(ah - 50.0).max(560.0));
+                    let _ = w.set_size(tauri::LogicalSize::new(ww, wh));
+                    let x = wa.position.x as f64 / s + (aw - ww) / 2.0;
+                    let y = wa.position.y as f64 / s + ((ah - wh) / 2.0).max(0.0);
+                    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
-            system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list,
+            system_info, pick_folder, get_settings, set_backup_folder, backup_candidates, backup_create, backup_list, backup_test,
             restore_preview, restore, apps_scan, profile_save, profile_list, apps_install,
             games_scan, images_list, downloads_folder, image_lookup, image_download, image_cancel, image_open_page,
-            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, syncthing_open
+            open_folder, check_update, update_install, update_restart, open_release_page, open_licenses, tweaks_list, tweak_set, dualboot_status, dualboot_do, cloud_status, cloud_add, cloud_check, cloud_remove, cloud_set_auto, cloud_transfer, cloud_google_switch, syncthing_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Burrow");
@@ -621,6 +756,31 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_logs_are_cleaned() {
+        let d = std::env::temp_dir().join(format!("burrow-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["burrow-old.log", "other.txt"] {
+            let f = std::fs::File::create(d.join(n)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400)).unwrap();
+        }
+        std::fs::write(d.join("burrow-new.log"), "x").unwrap();
+        super::clean_logs(&d, 60);
+        assert!(!d.join("burrow-old.log").exists());
+        assert!(d.join("burrow-new.log").exists() && d.join("other.txt").exists(), "new logs and other files stay");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_one_job_holds_the_lock() {
+        let d = std::env::temp_dir().join(format!("burrow-lock-{}", std::process::id()));
+        let a = super::Busy::take_in(&d).expect("first take works");
+        assert!(super::Busy::take_in(&d).is_err(), "a second job must wait");
+        drop(a);
+        drop(super::Busy::take_in(&d).expect("free again after the job ends"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn only_burrow_remotes_from_the_page() {
         for ok in ["burrow-gdrive", "burrow-gdrive-encrypted", "burrow-b2"] {

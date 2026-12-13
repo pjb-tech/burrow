@@ -1,10 +1,10 @@
 [package]
 name = "burrow"
-version = "0.4.2"
+version = "0.5.0"
 description = "Back up your settings and reinstall your apps on Windows and Linux"
 authors = ["Burrow contributors (AI-coded)"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 license = "GPL-3.0-or-later"
 
@@ -17,7 +17,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+# the desktop's own file chooser on Linux (xdg portal), not a GTK one
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -35,6 +36,8 @@ ureq = "3"
 yaml-rust2 = "0.10"
 glob = "0.3"
 regex-lite = "0.1"
+# already pulled in by ureq's TLS; checks update signatures
+ring = "0.17"
 
 [profile.release]
 lto = true

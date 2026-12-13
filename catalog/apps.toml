@@ -12,6 +12,9 @@
 #
 # Package managers: winget, pacman, aur (prebuilt -bin packages only), apt, dnf, zypper, flatpak.
 # On Linux Burrow uses the distro's own package first and Flatpak when the distro has none.
+#
+# close = [...]: the app's program names (Linux process name, Windows .exe). Burrow won't restore its settings
+# while one of them is open, because the app would write its old settings back when it quits.
 
 [[app]]
 id = "firefox"
@@ -58,6 +61,7 @@ category = "Chat"
 winget = "Discord.Discord"
 pacman = "discord"
 flatpak = "com.discordapp.Discord"
+close = ["Discord", "Discord.exe"]
 [app.backup]
 linux = ["{config}/discord/settings.json"]
 windows = ["{appdata}/discord/settings.json"]
@@ -97,6 +101,7 @@ category = "Gaming"
 winget = "HeroicGamesLauncher.HeroicGamesLauncher"
 aur = "heroic-games-launcher-bin"
 flatpak = "com.heroicgameslauncher.hgl"
+close = ["heroic", "Heroic.exe"]
 [app.backup]
 linux = ["{config}/heroic/config.json", "{config}/heroic/GamesConfig"]
 windows = ["{appdata}/heroic/config.json", "{appdata}/heroic/GamesConfig"]
@@ -131,6 +136,7 @@ apt = "obs-studio"
 dnf = "obs-studio"
 zypper = "obs-studio"
 flatpak = "com.obsproject.Studio"
+close = ["obs", "obs64.exe"]
 [app.backup]
 linux = ["{config}/obs-studio"]
 windows = ["{appdata}/obs-studio"]
@@ -145,6 +151,7 @@ pacman = "vlc"
 apt = "vlc"
 zypper = "vlc"
 flatpak = "org.videolan.VLC"
+close = ["vlc", "vlc.exe"]
 [app.backup]
 linux = ["{config}/vlc"]
 windows = ["{appdata}/vlc"]
@@ -178,6 +185,7 @@ apt = "libreoffice"
 dnf = "libreoffice"
 zypper = "libreoffice"
 flatpak = "org.libreoffice.LibreOffice"
+close = ["soffice.bin", "soffice.exe"]
 [app.backup]
 linux = ["{config}/libreoffice/4/user/registrymodifications.xcu"]
 windows = ["{appdata}/LibreOffice/4/user/registrymodifications.xcu"]
@@ -193,6 +201,7 @@ dnf = "keepassxc"
 zypper = "keepassxc"
 flatpak = "org.keepassxc.KeePassXC"
 note = "Only the app's settings are backed up - keep your password database (.kdbx) somewhere safe yourself."
+close = ["keepassxc", "KeePassXC.exe"]
 [app.backup]
 linux = ["{config}/keepassxc/keepassxc.ini"]
 windows = ["{appdata}/KeePassXC/keepassxc.ini"]
@@ -204,6 +213,7 @@ category = "Development"
 winget = "Microsoft.VisualStudioCode"
 aur = "visual-studio-code-bin"
 flatpak = "com.visualstudio.code"
+close = ["code", "Code.exe"]
 [app.backup]
 linux = ["{config}/Code/User/settings.json", "{config}/Code/User/keybindings.json", "{config}/Code/User/snippets"]
 windows = ["{appdata}/Code/User/settings.json", "{appdata}/Code/User/keybindings.json", "{appdata}/Code/User/snippets"]

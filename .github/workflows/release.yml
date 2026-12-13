@@ -36,6 +36,11 @@ jobs:
           cd src-tauri
           # --fail: stop if any dependency's license isn't on the accepted list in about.toml
           "../${f}/cargo-about" generate --fail about.hbs -o THIRD-PARTY-LICENSES.html
+      - name: Add the window's npm packages to the license notices
+        run: |
+          set -euo pipefail
+          (cd web && npm ci --no-fund --ignore-scripts && node licenses.mjs > ../npm-licenses.html)
+          sed -i '/<\/body>/e cat npm-licenses.html' src-tauri/THIRD-PARTY-LICENSES.html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licenses
@@ -93,9 +98,19 @@ jobs:
             tar xzf cli.tgz -C "$HOME/.cargo/bin"
           fi
           cargo tauri --version
+      - name: Window packages
+        working-directory: web
+        run: npm ci --no-fund
       - name: Build
         shell: bash
-        run: cargo tauri build
+        env:
+          # Burrow's own Google app (drive.file only), built in so adding Google Drive is just a browser sign-in.
+          # Without these secrets the build still works and asks for the user's own client ID.
+          BURROW_GOOGLE_CLIENT_ID: ${{ secrets.BURROW_GOOGLE_CLIENT_ID }}
+          BURROW_GOOGLE_CLIENT_SECRET: ${{ secrets.BURROW_GOOGLE_CLIENT_SECRET }}
+        run: |
+          [ -n "$BURROW_GOOGLE_CLIENT_ID" ] || echo "::warning::BURROW_GOOGLE_CLIENT_ID isn't set - this build asks for the user's own Google client ID"
+          cargo tauri build
       - name: Portable EXE (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -148,7 +163,7 @@ jobs:
             echo '- **Windows:** run the `-setup.exe` installer, or `-portable.exe` to use it without installing (Windows may warn about an unknown publisher: More info → Run anyway).'
             echo '- **Linux:** download the `.AppImage`, allow executing it (right-click → Properties), then open it.'
             echo
-            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed. `THIRD-PARTY-LICENSES.html` lists the open-source libraries inside Burrow and their licenses (also under Licenses in the app).'
+            echo '`SHA256SUMS.txt` lets you check the downloads weren'"'"'t changed, and `SHA256SUMS.txt.sig` is Burrow'"'"'s signature of it (updates are only installed when it matches). `THIRD-PARTY-LICENSES.html` lists the open-source libraries inside Burrow and their licenses (also under Licenses in the app).'
             echo
             echo "## What's new in $ver"
             cat section.md
@@ -160,7 +175,9 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Burrow ${{ github.event.inputs.tag || github.ref_name }}
-          prerelease: true
+          # The signing key never goes to GitHub (a hijacked account could sign with it). The release stays a draft:
+          # sign SHA256SUMS.txt locally, upload SHA256SUMS.txt.sig, then publish. 0.5.0+ won't install it unsigned.
+          draft: true
           files: |
             *.AppImage
             *.exe

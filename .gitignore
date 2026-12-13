@@ -3,3 +3,7 @@
 *.AppImage
 /HANDOFF.md
 /src-tauri/THIRD-PARTY-LICENSES.html
+/PLAN-0.5.md
+/web/node_modules/
+/web/dist/
+/npm-licenses.html

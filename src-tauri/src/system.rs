@@ -2,7 +2,6 @@
 
 use serde::Serialize;
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct SystemInfo {
@@ -115,6 +114,65 @@ fn os_release() -> (String, String, Vec<String>) {
     (name, id, like)
 }
 
+/// A Command for a program Burrow starts. Inside the AppImage, every variable that points into an AppImage mount
+/// ($APPDIR, or another /.mount_ after a self-update) loses those entries, so system programs (terminals, xdg-open,
+/// package managers) don't load Burrow's bundled libraries and crash.
+pub fn cmd(prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut c = std::process::Command::new(prog);
+    #[cfg(target_os = "linux")]
+    {
+        let appdir = std::env::var("APPDIR").unwrap_or_default().trim_end_matches('/').to_string();
+        for (k, v) in strip_appdir(&appdir, std::env::vars()) {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+    }
+    c
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_appdir(appdir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
+    // an AppImage's runtime mounts it at $TMPDIR/.mount_<name><random>
+    let mine = |p: &str| !appdir.is_empty() && (p == appdir || p.starts_with(&format!("{appdir}/")));
+    let inside = |p: &str| mine(p) || p.split('/').any(|part| part.starts_with(".mount_"));
+    vars.filter(|(k, v)| matches!(k.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD")
+            || (!appdir.is_empty() && v.contains(appdir)) || v.contains("/.mount_"))
+        .map(|(k, v)| {
+            if matches!(k.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD") {
+                return (k, None);
+            }
+            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+            (k, if kept.is_empty() { None } else { Some(kept.join(":")) })
+        })
+        .collect()
+}
+
+/// The names in `names` that are running now (tasklist on Windows, /proc/*/comm on Linux, case-insensitive).
+pub fn running_programs(names: &[String]) -> Vec<String> {
+    if names.is_empty() {
+        return vec![];
+    }
+    let found: std::collections::HashSet<String> = if cfg!(windows) {
+        crate::apps::lines("tasklist", &["/fo", "csv", "/nh"]).iter()
+            .filter_map(|l| l.split("\",\"").next()).map(|n| n.trim_matches('"').to_lowercase()).collect()
+    } else {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter(|d| d.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
+            .filter_map(|d| std::fs::read_to_string(d.path().join("comm")).ok())
+            .map(|c| c.trim().to_lowercase()).collect()
+    };
+    names.iter().filter(|n| found.contains(&comm_name(n))).cloned().collect()
+}
+
+/// How a program name shows up in the process list: Linux cuts process names to 15 characters.
+fn comm_name(n: &str) -> String {
+    let n = n.to_lowercase();
+    if cfg!(windows) { n } else { n.chars().take(15).collect() }
+}
+
 pub fn detect() -> SystemInfo {
     let hostname = gethostname::gethostname().to_string_lossy().to_string();
     #[cfg(target_os = "linux")]
@@ -136,7 +194,7 @@ pub fn detect() -> SystemInfo {
     }
     #[cfg(windows)]
     {
-        let ver = Command::new("cmd").args(["/c", "ver"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        let ver = cmd("cmd").args(["/c", "ver"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default();
         // "Microsoft Windows [Version 10.0.22631.4460]" - build 22000+ is Windows 11
         let build = ver.split('.').nth(2).and_then(|b| b.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().ok())
@@ -150,10 +208,42 @@ pub fn detect() -> SystemInfo {
     }
     #[allow(unreachable_code)]
     {
-        let _ = (Path::new("/"), Command::new("true"));
+        let _ = (Path::new("/"), cmd("true"));
         SystemInfo {
             os: std::env::consts::OS.into(), name: std::env::consts::OS.into(), id: String::new(), id_like: vec![],
             desktop: String::new(), managers: vec![], aur_helper: None, hostname, color: "#9370db".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimage_paths_are_dropped() {
+        let vars = [("PATH", "/tmp/.mount_BurrowX/usr/bin:/usr/bin"), ("LD_LIBRARY_PATH", "/tmp/.mount_BurrowX/usr/lib"),
+            ("XDG_DATA_DIRS", "/a/usr/share:/usr/share"), ("APPDIR", "/a"), ("HOME", "/home/u")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let mut got = strip_appdir("/a", vars.into_iter());
+        got.sort();
+        assert_eq!(got, vec![
+            ("APPDIR".into(), None),
+            ("LD_LIBRARY_PATH".into(), None),
+            ("PATH".into(), Some("/usr/bin".into())),
+            ("XDG_DATA_DIRS".into(), Some("/usr/share".into())),
+        ]);
+    }
+
+    #[test]
+    fn finds_a_running_program() {
+        assert!(running_programs(&[]).is_empty());
+        assert!(running_programs(&["no-such-program-burrow".into()]).is_empty());
+        #[cfg(target_os = "linux")]
+        {
+            // this test's own process, by its name as the process list shows it
+            let me = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_uppercase();
+            assert_eq!(running_programs(std::slice::from_ref(&me)), vec![me]);
         }
     }
 }

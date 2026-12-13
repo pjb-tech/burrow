@@ -45,6 +45,48 @@ pub struct Destination {
     pub encrypted: bool,
     /// upload each new backup automatically
     pub auto: bool,
+    /// snapshots ("<pc folder>/<snapshot>") already uploaded here, so automatic uploads only send new ones
+    #[serde(default)]
+    pub uploaded: Vec<String>,
+}
+
+/// What to upload: each PC's snapshot folders that aren't in `skip` (snapshots never change once made) and the small
+/// profiles/shared folders (always, since they change). Safety copies stay local.
+pub(crate) fn plan(burrow: &Path, skip: &[String]) -> (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
+    let mut hosts = Vec::new();
+    let mut small = Vec::new();
+    for entry in std::fs::read_dir(burrow).into_iter().flatten().flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !p.is_dir() || entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+        if name == "profiles" || name == "shared" {
+            small.push(p);
+            continue;
+        }
+        let mut snaps: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten()
+            .filter(|s| s.file_name() != "safety" && s.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|s| !skip.contains(&format!("{name}/{}", s.file_name().to_string_lossy())))
+            .map(|s| s.path()).collect();
+        snaps.sort();
+        if !snaps.is_empty() {
+            hosts.push((name, snaps));
+        }
+    }
+    hosts.sort();
+    small.sort();
+    (hosts, small)
+}
+
+/// "<pc folder>/<snapshot>" for every snapshot in an upload plan.
+fn keys(hosts: &[(String, Vec<PathBuf>)]) -> Vec<String> {
+    hosts.iter().flat_map(|(h, snaps)| snaps.iter().map(move |s| format!("{h}/{}", s.file_name().unwrap_or_default().to_string_lossy()))).collect()
+}
+
+/// rclone filter text for one folder, with glob characters escaped.
+fn glob_escape(s: &str) -> String {
+    s.chars().flat_map(|c| if "\\*?[]{}".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
 }
 
 pub fn conf() -> PathBuf {
@@ -56,7 +98,7 @@ pub fn rclone() -> Option<String> {
 }
 
 fn rc() -> Command {
-    let mut c = Command::new("rclone");
+    let mut c = crate::system::cmd("rclone");
     c.arg("--config").arg(conf());
     #[cfg(windows)]
     {
@@ -80,12 +122,131 @@ fn shq(s: &str) -> String {
 /// The terminal command that signs in to a provider and saves it as remote "burrow-<id>".
 pub fn signin_command(p: &Provider) -> String {
     let conf = shq(&conf().to_string_lossy());
-    let extra = match p.id {
-        "gdrive" => " scope=drive.file",
-        _ => "",
-    };
     let all = if p.browser { "" } else { " --all" };
-    format!("rclone config create burrow-{} {}{extra}{all} --config {conf}", p.id, p.kind)
+    format!("rclone config create burrow-{} {}{all} --config {conf}", p.id, p.kind)
+}
+
+// ---------- Google Drive sign-in
+// rclone's shared Google app is throttled and being retired, so Google Drive signs in with Burrow's own Google app
+// (put in by the release build from GitHub secrets; Google treats a desktop app's secret as not really secret, what
+// protects your Drive is your own sign-in in the browser), or with the user's own Google client ID.
+
+const GDRIVE: &str = "burrow-gdrive";
+
+fn builtin_google() -> Option<(&'static str, &'static str)> {
+    let (id, secret) = (option_env!("BURROW_GOOGLE_CLIENT_ID")?.trim(), option_env!("BURROW_GOOGLE_CLIENT_SECRET")?.trim());
+    check_client(id, secret).ok().map(|_| (id, secret))
+}
+
+/// Whether this build can sign in to Google Drive with no client ID to paste.
+pub fn google_builtin() -> bool {
+    builtin_google().is_some()
+}
+
+pub fn check_client(id: &str, secret: &str) -> Result<(), String> {
+    let ok = |s: &str| !s.is_empty() && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !ok(id) || !id.ends_with(".apps.googleusercontent.com") {
+        return Err("That doesn't look like a Google client ID (it ends in .apps.googleusercontent.com).".into());
+    }
+    if !ok(secret) {
+        return Err("That doesn't look like a Google client secret.".into());
+    }
+    Ok(())
+}
+
+/// One section of an rclone config: key -> value. None when it isn't there.
+fn conf_section(text: &str, name: &str) -> Option<std::collections::HashMap<String, String>> {
+    let mut cur: Option<std::collections::HashMap<String, String>> = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            if cur.is_some() {
+                break;
+            }
+            if &line[1..line.len() - 1] == name {
+                cur = Some(Default::default());
+            }
+        } else if let (Some(m), Some((k, v))) = (cur.as_mut(), line.split_once('=')) {
+            m.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    cur
+}
+
+/// The config without one section.
+fn without_section(text: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut skip = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            skip = &t[1..t.len() - 1] == name;
+        }
+        if !skip {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// "none" (not set up), "shared" (rclone's shared Google app, being retired) or "own" (Burrow's or your own).
+pub fn google_state() -> &'static str {
+    match conf_section(&std::fs::read_to_string(conf()).unwrap_or_default(), GDRIVE) {
+        None => "none",
+        Some(m) if m.get("client_id").is_none_or(|c| c.is_empty()) => "shared",
+        Some(_) => "own",
+    }
+}
+
+/// Sign in to Google Drive with Burrow's Google app (`own` = None) or your own client ID.
+/// Switching from rclone's shared app: the old folders are renamed "(old sign-in <date>)" first, because the new
+/// sign-in only sees files it made itself, so everything is uploaded again (same passphrase). Nothing is deleted,
+/// and a sign-in that doesn't finish puts everything back.
+pub fn google_signin(own: Option<(&str, &str)>, log: &dyn Fn(String)) -> Result<(), String> {
+    let (id, secret) = match (own, builtin_google()) {
+        (Some((i, s)), _) => (i.trim(), s.trim()),
+        (None, Some(b)) => b,
+        (None, None) => return Err("This Burrow build has no built-in Google sign-in - use your own Google client ID.".into()),
+    };
+    check_client(id, secret)?;
+    let before = std::fs::read_to_string(conf()).unwrap_or_default();
+    let mut renamed: Vec<(String, String)> = vec![];
+    if google_state() == "shared" {
+        log("- Renaming the folders made with the old Google sign-in, so the new one starts clean. Nothing is deleted.".into());
+        let stamp = crate::now("%Y-%m-%d");
+        for dir in ["Burrow-encrypted", "Burrow"] {
+            let (from, to) = (format!("{GDRIVE}:{dir}"), format!("{GDRIVE}:{dir} (old sign-in {stamp})"));
+            let mut c = rc();
+            c.args(["lsf", "--max-depth", "1", &from]);
+            if output_within(c, 60).is_none_or(|t| t.trim().is_empty()) {
+                continue;
+            }
+            let ok = rc().args(["moveto", &from, &to]).output().is_ok_and(|o| o.status.success());
+            log(if ok { format!("    + {dir} -> {dir} (old sign-in {stamp})") } else { format!("    ! couldn't rename {dir}, it stays as it is") });
+            if ok {
+                renamed.push((from, to));
+            }
+        }
+    }
+    write_private(&conf(), &format!("{}\n[{GDRIVE}]\ntype = drive\nclient_id = {id}\nclient_secret = {secret}\nscope = drive.file\n",
+        without_section(&before, GDRIVE)))?;
+    log("• Signing in to Google Drive - a terminal window opens and your browser shows Google's sign-in.".into());
+    let cmd = format!("rclone config reconnect {GDRIVE}: --auto-confirm --config {}", shq(&conf().to_string_lossy()));
+    let signed_in = crate::apps::run_in_terminal(&cmd, log)
+        && conf_section(&std::fs::read_to_string(conf()).unwrap_or_default(), GDRIVE).is_some_and(|m| m.contains_key("token"))
+        && usable(GDRIVE);
+    if !signed_in {
+        write_private(&conf(), &before)?; // back to how it was
+        for (from, to) in &renamed {
+            if !rc().args(["moveto", to, from]).output().is_ok_and(|o| o.status.success()) {
+                log(format!("! couldn't rename {to} back to {from} - rename it in Google Drive"));
+            }
+        }
+        return Err("the Google sign-in didn't finish - nothing was changed".into());
+    }
+    log(if renamed.is_empty() { "+ Signed in to Google Drive".into() }
+        else { "+ Google Drive uses the new sign-in. The next upload sends everything again; delete the \"(old sign-in ...)\" folders once it's done.".into() });
+    Ok(())
 }
 
 // rclone stores passwords "obscured" (AES-CTR with rclone's fixed key, base64url). This is the same
@@ -317,14 +478,25 @@ fn stream(mut c: Command, log: &dyn Fn(String)) -> bool {
         readers.push(std::thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| { let _ = tx.send(l); })));
     }
     drop(tx);
-    for line in rx {
-        let l = line.trim();
-        if !l.is_empty() {
-            log(format!("    {l}"));
+    loop {
+        if crate::cancelled() {
+            let _ = child.kill();
+            log("    ! Stopped".into());
+            break;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            Ok(line) => {
+                let l = line.trim();
+                if !l.is_empty() {
+                    log(format!("    {l}"));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     readers.into_iter().for_each(|r| { let _ = r.join(); });
-    child.wait().map(|s| s.success()).unwrap_or(false)
+    child.wait().map(|s| s.success()).unwrap_or(false) && !crate::cancelled()
 }
 
 /// Proton Drive through Proton's official CLI (https://proton.me/support/drive-cli). Proton encrypts end to end, so
@@ -359,7 +531,7 @@ pub mod proton {
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     fn cmd(exe: &Path) -> Command {
-        let mut c = Command::new(exe);
+        let mut c = crate::system::cmd(exe);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -441,6 +613,30 @@ pub mod proton {
     }
 
     /// The terminal command for Proton's browser sign-in.
+    /// One line of the Proton CLI's output as Burrow shows it: Proton's "[api] ...: 409/422" warnings mean "already
+    /// there" while merging (normal, the CLI carries on) and are hidden; "429" means too many requests, said once a
+    /// minute so it doesn't look stuck. Real failures still show (ERROR lines and the end summary).
+    pub(crate) fn quiet(line: &str) -> Option<String> {
+        static LAST_429: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let clean = regex_lite::Regex::new(r"\x1b\[[0-9;]*m").ok()?.replace_all(line, "").to_string();
+        let t = clean.trim();
+        if t.contains("Deleting existing draft") {
+            return None; // left by a stopped upload: tidied up, not a problem
+        }
+        if t.contains("[api]") && (t.contains(": 409 (") || t.contains(": 422 (")) {
+            return None;
+        }
+        if t.contains("[api]") && t.contains(": 429 (") {
+            let mut last = LAST_429.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|l| l.elapsed().as_secs() < 60) {
+                return None;
+            }
+            *last = Some(std::time::Instant::now());
+            return Some("    - Proton Drive says too many requests at once - waiting a moment, then it carries on".into());
+        }
+        Some(clean)
+    }
+
     pub fn signin_command() -> Option<String> {
         exe().map(|e| format!("{} auth login", super::shq(&e.to_string_lossy())))
     }
@@ -450,59 +646,33 @@ pub mod proton {
         let _ = cmd(e).args(["filesystem", "create-folder", parent, name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 
-    /// What to upload: each PC's snapshot folders (never changed once made - existing ones are skipped, as Proton asks
-    /// for heavy use) and the small profiles/shared folders (replaced, since they change). Safety copies stay local.
-    pub(crate) fn plan(burrow: &Path) -> (Vec<(String, Vec<PathBuf>)>, Vec<PathBuf>) {
-        let mut hosts = Vec::new();
-        let mut small = Vec::new();
-        for entry in std::fs::read_dir(burrow).into_iter().flatten().flatten() {
-            let p = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !p.is_dir() || entry.file_type().is_ok_and(|t| t.is_symlink()) {
-                continue;
-            }
-            if name == "profiles" || name == "shared" {
-                small.push(p);
-                continue;
-            }
-            let snaps: Vec<PathBuf> = std::fs::read_dir(&p).into_iter().flatten().flatten()
-                .filter(|s| s.file_name() != "safety" && s.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|s| s.path()).collect();
-            if !snaps.is_empty() {
-                hosts.push((name, snaps));
-            }
-        }
-        hosts.sort();
-        small.sort();
-        (hosts, small)
-    }
-
-    pub fn upload(local_root: &Path, log: &dyn Fn(String)) -> bool {
+    /// Upload what isn't in `skip`; the snapshots now on Proton Drive, or None when it failed.
+    pub fn upload(local_root: &Path, skip: &[String], log: &dyn Fn(String)) -> Option<Vec<String>> {
         log("• Uploading to Proton Drive (end-to-end encrypted by Proton)".into());
         let Some(e) = exe() else {
             log("! the Proton Drive CLI isn't installed - add Proton Drive again".into());
-            return false;
+            return None;
         };
         if !signed_in() {
             log("! Proton Drive: not signed in (or offline) - add Proton Drive again to sign in".into());
-            return false;
+            return None;
         }
-        let (hosts, small) = plan(&local_root.join("Burrow"));
+        let (hosts, small) = super::plan(&local_root.join("Burrow"), skip);
         create_folder(&e, "/my-files", "Burrow");
         let mut ok = true;
         for (host, snaps) in &hosts {
             create_folder(&e, ROOT, host);
             let mut c = cmd(&e);
             c.args(["filesystem", "upload", "-f", "skip", "-d", "merge"]).args(snaps).arg(format!("{ROOT}/{host}"));
-            ok &= stream(c, log);
+            ok &= stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         }
         if !small.is_empty() {
             let mut c = cmd(&e);
             c.args(["filesystem", "upload", "-f", "replace", "-d", "merge"]).args(&small).arg(ROOT);
-            ok &= stream(c, log);
+            ok &= stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         }
         log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
-        ok
+        ok.then(|| super::keys(&hosts))
     }
 
     /// Copy everything from Proton Drive into the local backup folder; files you already have are kept.
@@ -514,24 +684,45 @@ pub mod proton {
         };
         let mut c = cmd(&e);
         c.args(["filesystem", "download", "-f", "skip", "-d", "merge", ROOT]).arg(local_root);
-        let ok = stream(c, log);
+        let ok = stream(c, &|l| if let Some(l) = quiet(&l) { log(l) });
         log(if ok { "    + downloaded - the snapshots are in the Restore list now".into() } else { "    ! download failed - see above".into() });
         ok
     }
 }
 
-/// Copy the local Burrow folder up. Never deletes anything in the cloud.
-pub fn upload(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> bool {
+/// Copy the local Burrow folder up, leaving out snapshots in `skip` (already there). Never deletes anything in the
+/// cloud. Returns the snapshots that are now online (to remember), or None when the upload failed.
+pub fn upload(local_root: &Path, d: &Destination, skip: &[String], log: &dyn Fn(String)) -> Option<Vec<String>> {
     if d.remote == proton::REMOTE {
-        return proton::upload(local_root, log);
+        return proton::upload(local_root, skip, log);
     }
     log(format!("• Uploading to {} ({})", d.provider, if d.encrypted { "encrypted" } else { "not encrypted" }));
+    let (hosts, _) = plan(&local_root.join("Burrow"), skip);
     let mut c = rc();
-    c.args(["copy", &local_root.join("Burrow").to_string_lossy(), &target(d), "--stats-one-line", "--stats", "5s",
-        "--exclude", "safety/**", "-v"]);
+    c.args(["copy", &local_root.join("Burrow").to_string_lossy(), &target(d), "--stats-one-line", "--stats", "5s", "-v"]);
+    if skip.is_empty() {
+        c.args(["--exclude", "safety/**"]);
+    } else {
+        // only the new snapshots, plus profiles and shared settings
+        for k in keys(&hosts).iter().map(|k| glob_escape(k)).chain(["profiles".into(), "shared".into()]) {
+            c.args(["--include", &format!("/{k}/**")]);
+        }
+    }
     let ok = stream(c, log);
     log(if ok { "    + uploaded".into() } else { "    ! upload failed - see above".into() });
-    ok
+    ok.then(|| keys(&hosts))
+}
+
+/// Upload to several online backups at the same time; log lines are marked with the service when there's more
+/// than one. Returns, per destination remote, the snapshots that are now online there.
+pub fn upload_all<L: Fn(String) + Sync>(local_root: &Path, ds: &[Destination], log: &L) -> Vec<(String, Vec<String>)> {
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = ds.iter().map(|d| sc.spawn(move || {
+            let tagged = |l: String| if ds.len() > 1 { log(format!("[{}] {l}", d.provider)) } else { log(l) };
+            upload(local_root, d, &d.uploaded, &tagged).map(|got| (d.remote.clone(), got))
+        })).collect();
+        jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
+    })
 }
 
 /// Copy snapshots and profiles from the cloud into the local backup folder (merging).
@@ -549,6 +740,17 @@ pub fn download(local_root: &Path, d: &Destination, log: &dyn Fn(String)) -> boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_client_and_config_sections() {
+        assert!(super::check_client("123-abc.apps.googleusercontent.com", "GOCSPX-x_y").is_ok());
+        assert!(super::check_client("123-abc.example.com", "GOCSPX-x").is_err());
+        assert!(super::check_client("123-abc.apps.googleusercontent.com", "a\nb = c").is_err());
+        let conf = "[burrow-gdrive]\ntype = drive\nclient_id = x\n\n[burrow-gdrive-encrypted]\ntype = crypt\n";
+        assert_eq!(super::conf_section(conf, "burrow-gdrive").unwrap()["client_id"], "x");
+        assert!(super::conf_section(conf, "burrow-gdrive").unwrap().get("type").is_some_and(|t| t == "drive"));
+        assert_eq!(super::without_section(conf, "burrow-gdrive"), "[burrow-gdrive-encrypted]\ntype = crypt\n");
+    }
+
     use super::*;
 
     #[test]
@@ -599,12 +801,28 @@ mod tests {
         for d in ["pc (linux)/2026-11-29 0400", "pc (linux)/safety/x", "profiles", "shared"] {
             std::fs::create_dir_all(t.join(d)).unwrap();
         }
-        let (hosts, small) = proton::plan(&t);
+        let (hosts, small) = plan(&t, &[]);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].0, "pc (linux)");
         assert_eq!(hosts[0].1, vec![t.join("pc (linux)/2026-11-29 0400")]);
         assert_eq!(small, vec![t.join("profiles"), t.join("shared")]);
+        assert_eq!(keys(&hosts), vec!["pc (linux)/2026-11-29 0400".to_string()]);
+        // already uploaded: nothing left to send but the small folders
+        let (hosts, small) = plan(&t, &["pc (linux)/2026-11-29 0400".into()]);
+        assert!(hosts.is_empty() && small.len() == 2);
+        assert_eq!(glob_escape("pc [1] *"), "pc \\[1\\] \\*");
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn proton_log_hides_already_there() {
+        let w = |code: &str| format!("    2026-12-01T16:30:01.000Z WARNING [api] POST https://drive-api.proton.me/x: {code} (584ms)");
+        assert_eq!(proton::quiet(&w("409")), None);
+        assert_eq!(proton::quiet(&w("422")), None);
+        assert!(proton::quiet(&w("429")).unwrap().contains("too many requests"));
+        assert_eq!(proton::quiet(&w("429")), None, "once a minute");
+        assert!(proton::quiet("    2026-12-01T16:30:01.000Z ERROR upload failed").is_some());
+        assert_eq!(proton::quiet("\x1b[32mUploaded: 5 items\x1b[0m").as_deref(), Some("Uploaded: 5 items"));
     }
 
     #[test]

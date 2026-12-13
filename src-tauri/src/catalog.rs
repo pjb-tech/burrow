@@ -29,6 +29,10 @@ pub struct App {
     pub flatpak: Option<String>,
     pub note: Option<String>,
     pub backup: Option<BackupSpec>,
+    /// Program names (Linux process name, Windows .exe) that must be closed before restoring the settings,
+    /// or the app writes its old settings back when it quits.
+    #[serde(default)]
+    pub close: Vec<String>,
 }
 
 #[derive(Deserialize)]

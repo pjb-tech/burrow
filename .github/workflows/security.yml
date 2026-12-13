@@ -34,6 +34,12 @@ jobs:
           workspaces: src-tauri
       - name: Audit tools
         run: cargo install cargo-audit cargo-deny --locked
+      - name: Window (npm ci, npm audit, typecheck + build)
+        working-directory: web
+        run: |
+          npm ci --no-fund
+          npm audit --audit-level=low
+          npm run build
       - name: Known vulnerabilities (cargo audit, RustSec)
         working-directory: src-tauri
         run: cargo audit --deny warnings
@@ -71,6 +77,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+      - name: Window build (tauri embeds web/dist)
+        working-directory: web
+        run: |
+          npm ci --no-fund
+          npm run build
       - name: Lints on Windows (clippy, warnings are errors)
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings

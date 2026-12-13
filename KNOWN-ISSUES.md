@@ -1,13 +1,9 @@
 # Known issues
 
-Current limitations of Burrow (as of v0.4.2). Fixed items move to the [changelog](CHANGELOG.md).
+Current limitations of Burrow (as of v0.5.0). Fixed items move to the [changelog](CHANGELOG.md).
 Found something else? Open an issue.
 
 ## Updates
-- **"Check for updates" can't see releases yet.** The repository is private until Burrow goes public, and GitHub hides a
-  private repository's releases, so the button reports that. It works once the repository is public.
-- **Updates are checked against a checksum from the same release.** That catches damaged or swapped downloads, but not a
-  compromised GitHub account; the files aren't code-signed yet.
 - **"Update now" needs write access to Burrow's own folder** (the AppImage's or portable EXE's folder). If it can't write
   there, download the new version from the release page.
 
