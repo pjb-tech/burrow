@@ -258,6 +258,9 @@ fn fill(snap: &Path, created: String, ids: &[String], sys: &crate::system::Syste
                 manifest.failed += copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
             } else {
                 for entry in walkdir::WalkDir::new(&src).follow_links(false).into_iter().filter_map(Result::ok) {
+                    if crate::cancelled() {
+                        return Err("Stopped - this backup wasn't saved. Your older snapshots are kept.".into());
+                    }
                     if !entry.file_type().is_file() {
                         continue;
                     }
@@ -549,6 +552,10 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
                 continue;
             }
             for (rel, want) in &rec.files {
+                if crate::cancelled() {
+                    log(format!("! Stopped after {restored} file(s). Replaced files were saved to {}", safety.display()));
+                    return Ok(restored);
+                }
                 let Some((stored, dst)) = locate(snap, &app, idx, rec, rel, &allowed) else {
                     log(format!("    ! unsafe path in the backup, skipped: {rel}"));
                     continue;

@@ -478,14 +478,25 @@ fn stream(mut c: Command, log: &dyn Fn(String)) -> bool {
         readers.push(std::thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| { let _ = tx.send(l); })));
     }
     drop(tx);
-    for line in rx {
-        let l = line.trim();
-        if !l.is_empty() {
-            log(format!("    {l}"));
+    loop {
+        if crate::cancelled() {
+            let _ = child.kill();
+            log("    ! Stopped".into());
+            break;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            Ok(line) => {
+                let l = line.trim();
+                if !l.is_empty() {
+                    log(format!("    {l}"));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     readers.into_iter().for_each(|r| { let _ = r.join(); });
-    child.wait().map(|s| s.success()).unwrap_or(false)
+    child.wait().map(|s| s.success()).unwrap_or(false) && !crate::cancelled()
 }
 
 /// Proton Drive through Proton's official CLI (https://proton.me/support/drive-cli). Proton encrypts end to end, so

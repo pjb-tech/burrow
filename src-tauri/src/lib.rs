@@ -56,7 +56,10 @@ impl Busy {
             .map_err(|e| format!("couldn't create Burrow's lock file: {e}"))?;
         match f.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => Err("Something is still running - wait for it to finish.".into()),
-            _ => Ok(Busy(f)), // a file system that can't lock at all mustn't stop every backup
+            _ => {
+                CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+                Ok(Busy(f))
+            } // a file system that can't lock at all mustn't stop every backup
         }
     }
 }
@@ -327,7 +330,12 @@ async fn games_scan(app: AppHandle) -> Result<Vec<games::GameFound>, String> {
 }
 
 // ---------- OS images
-static IMG_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Stop button: image and update downloads, uploads, backups and restores check it.
+pub(crate) static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn cancelled() -> bool {
+    CANCEL.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[tauri::command]
 fn images_list() -> Vec<images::Image> {
@@ -350,12 +358,12 @@ async fn image_download(app: AppHandle, id: String, folder: String) -> Result<im
     if !dir.is_dir() {
         return Err(format!("{folder} isn't a folder"));
     }
-    IMG_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log("=== Downloading an OS image ===".into());
         let prog = |done: u64, total: u64, label: String| { let _ = app.emit("progress", (done, total, label)); };
-        let r = images::download(&id, &dir, &log, &prog, &IMG_CANCEL);
+        let r = images::download(&id, &dir, &log, &prog, &CANCEL);
         let _ = app.emit("progress", (1u64, 1u64, "hide".to_string()));
         if let Err(e) = &r {
             log(format!("! {e}"));
@@ -366,7 +374,7 @@ async fn image_download(app: AppHandle, id: String, folder: String) -> Result<im
 
 #[tauri::command]
 fn image_cancel() {
-    IMG_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Opens only the official pages listed in the image list (never an arbitrary URL from the page).
@@ -419,12 +427,12 @@ async fn check_update() -> Result<UpdateInfo, String> {
 /// Downloads the new version, checks it against the release's SHA256SUMS.txt and puts it in place.
 #[tauri::command]
 async fn update_install(app: AppHandle) -> Result<update::Ready, String> {
-    IMG_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let log = logger(&app);
         log("=== Updating Burrow ===".into());
         let prog = |done: u64, total: u64, label: String| { let _ = app.emit("progress", (done, total, label)); };
-        let r = update::install(&log, &prog, &IMG_CANCEL);
+        let r = update::install(&log, &prog, &CANCEL);
         let _ = app.emit("progress", (1u64, 1u64, "hide".to_string()));
         if let Err(e) = &r {
             log(format!("! {e}"));
