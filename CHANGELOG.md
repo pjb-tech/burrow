@@ -4,6 +4,49 @@ All notable changes to Burrow. Burrow is **fully AI-coded** (see the README).
 Dates are the release dates. Version numbers follow [Semantic Versioning](https://semver.org/); while Burrow is below
 1.0, any release may change how things work. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current limitations.
 
+## [0.5.0] - 2026-12-13
+
+### Added
+- **Your data stays yours**, said plainly on Home and in the README: Burrow doesn't collect, send or keep any information
+  about you. No account, no tracking, no Burrow server.
+- **Signed updates.** Each release's `SHA256SUMS.txt` is signed with Burrow's own key (`SHA256SUMS.txt.sig`), and Update
+  now only installs an update whose signature matches, so even someone who got into the GitHub account couldn't push a
+  fake one. The key never touches GitHub.
+- **Test my backups** (Backups → Restore): every file in every snapshot is checked: still there, readable, and unchanged
+  since the backup.
+- **Google Drive sign-in that keeps working.** rclone's shared Google sign-in is slow and being retired. Burrow now signs
+  in with its own Google app (only the files Burrow makes), or with your own Google client ID if you prefer. Existing
+  Google Drive backups get **Switch to the new Google sign-in**: the old folders are renamed "(old sign-in …)" and kept,
+  everything is uploaded again with the same passphrase, and a sign-in that doesn't finish puts everything back.
+- **Stop** works for every job: backups, restores, uploads and downloads, not just OS image downloads.
+- **Find** (Ctrl+K) jumps to any page; **Look** in the sidebar: match your desktop, dark or light.
+- A status line says what's running; the log can be made bigger; **Select all** in Apps and Backups.
+
+### Changed
+- **The window was rebuilt** (React + TypeScript). Same pages and look; it refreshes by itself when you come back to it,
+  so backups made on another PC or downloaded show up.
+- **Automatic uploads only send new snapshots**: each online backup remembers what it already has, so it no longer
+  re-checks every old snapshot. Uploads to several services run at the same time. Upload now still sends everything.
+- **History is tidied after each backup**: the newest 5 snapshots are kept, plus one a day for a week, one a week for a
+  month and one a month for half a year, worked out per app, so an app you back up rarely keeps its copies.
+- **Restoring under another user name** fixes paths to the old home folder inside settings files.
+- The AI notice stays closed once you close it.
+- Proton Drive's log no longer shows its normal "already there" warnings, and says so when Proton asks to slow down.
+- On Linux, choosing a folder uses your desktop's own file chooser.
+- The window fits the screen's usable area (above the taskbar or panel).
+- Log files older than 60 days are deleted.
+
+### Fixed
+- **Apps are closed before their settings are restored**: the restore preview warns, and an app that's still open is
+  skipped, because it would write its old settings back when it quits.
+- Only one backup, restore or upload runs at a time, even with two Burrow windows open.
+- A backup that fails or is stopped no longer leaves a half-written snapshot behind, and a snapshot with files that
+  couldn't be copied is marked incomplete and never counts as a good copy.
+- Terminals and other programs started from the AppImage could crash on Burrow's bundled libraries, especially after an
+  update.
+- Folder names with curly apostrophes (like "Mom’s") broke a PowerShell command on Windows.
+- Dependency updates, including fixes for RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (serde_json).
+
 ## [0.4.2] - 2026-11-29
 
 ### Added
