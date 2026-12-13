@@ -68,6 +68,10 @@ pub struct Manifest {
     pub system: String,
     pub created: String,
     pub apps: BTreeMap<String, Vec<EntryRecord>>,
+    /// files that couldn't be copied (full drive, locked file...). History cleanup never counts such a snapshot
+    /// as a good one.
+    #[serde(default)]
+    pub failed: usize,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -183,9 +187,18 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
     let created = crate::now("%Y-%m-%d_%H-%M-%S");
     let snap = host_dir(dest, sys).join(&created);
     fs::create_dir_all(&snap).map_err(|e| format!("can't create {}: {e}", snap.display()))?;
+    let r = fill(&snap, created, ids, sys, games, log);
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&snap); // no half-written snapshot left behind
+    }
+    r
+}
+
+fn fill(snap: &Path, created: String, ids: &[String], sys: &crate::system::SystemInfo, games: &[GameFound],
+        log: &dyn Fn(String)) -> Result<SnapshotInfo, String> {
     let mut manifest = Manifest {
         burrow_manifest: 1, host: sys.hostname.clone(), os: sys.os.clone(), system: sys.name.clone(),
-        created: created.clone(), apps: BTreeMap::new(),
+        created: created.clone(), apps: BTreeMap::new(), failed: 0,
     };
     let (mut files, mut bytes) = (0usize, 0u64);
     for id in ids {
@@ -203,7 +216,7 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
             if src.is_file() {
                 fs::create_dir_all(&out).map_err(|e| e.to_string())?;
                 let target = out.join(enc(&src.file_name().unwrap_or_default().to_string_lossy()));
-                copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
+                manifest.failed += copy_file(&src, &target, &mut rec, ".", &mut files, &mut bytes, log);
             } else {
                 for entry in walkdir::WalkDir::new(&src).follow_links(false).into_iter().filter_map(Result::ok) {
                     if !entry.file_type().is_file() {
@@ -218,7 +231,7 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
                     if let Some(parent) = target.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
-                    copy_file(entry.path(), &target, &mut rec, &stored.join("/"), &mut files, &mut bytes, log);
+                    manifest.failed += copy_file(entry.path(), &target, &mut rec, &stored.join("/"), &mut files, &mut bytes, log);
                 }
             }
             log(format!("    + {} ({} file(s))", src.display(), rec.files.len()));
@@ -229,27 +242,31 @@ pub fn create(dest: &Path, ids: &[String], sys: &crate::system::SystemInfo, game
         }
     }
     if manifest.apps.is_empty() {
-        let _ = fs::remove_dir_all(&snap);
         return Err("nothing to back up - none of the selected apps have settings on this PC".into());
     }
     fs::write(snap.join("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap())
         .map_err(|e| format!("can't write manifest: {e}"))?;
     log(format!("Saved snapshot {created}: {files} file(s), {}", human(bytes)));
+    if manifest.failed > 0 {
+        log(format!("! {} file(s) couldn't be copied, so this snapshot is incomplete. Your older snapshots are kept.", manifest.failed));
+    }
     Ok(SnapshotInfo { path: snap.to_string_lossy().into(), created, host: manifest.host, os: manifest.os,
         system: manifest.system, apps: manifest.apps.keys().cloned().collect(), files, bytes })
 }
 
 fn copy_file(src: &Path, target: &Path, rec: &mut EntryRecord, rel: &str, files: &mut usize, bytes: &mut u64,
-             log: &dyn Fn(String)) {
-    match fs::copy(src, target) {
-        Ok(n) => {
-            if let Ok(h) = sha256_file(target) {
-                rec.files.insert(rel.to_string(), h);
-                *files += 1;
-                *bytes += n;
-            }
+             log: &dyn Fn(String)) -> usize {
+    match fs::copy(src, target).and_then(|n| Ok((n, sha256_file(target)?))) {
+        Ok((n, h)) => {
+            rec.files.insert(rel.to_string(), h);
+            *files += 1;
+            *bytes += n;
+            0
         }
-        Err(e) => log(format!("    ! couldn't copy {}: {e}", src.display())),
+        Err(e) => {
+            log(format!("    ! couldn't copy {}: {e}", src.display()));
+            1
+        }
     }
 }
 
@@ -457,7 +474,7 @@ mod tests {
         files.insert(".".to_string(), h);
         let mut apps = BTreeMap::new();
         apps.insert("discord".to_string(), vec![EntryRecord { template: target.clone(), kind: "file".into(), files }]);
-        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps };
+        let m = Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(), created: "x".into(), apps, failed: 0 };
         fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
 
         let ids = vec!["discord".to_string()];
