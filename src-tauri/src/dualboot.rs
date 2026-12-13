@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
-use std::process::Command;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Monitor {
@@ -125,7 +124,7 @@ fn kscreen() -> Result<serde_json::Value, String> {
     if !crate::system::on_path("kscreen-doctor") {
         return Err("monitor layouts need KDE Plasma (kscreen-doctor) on Linux".into());
     }
-    let out = Command::new("kscreen-doctor").arg("-j").output().map_err(|e| e.to_string())?;
+    let out = crate::system::cmd("kscreen-doctor").arg("-j").output().map_err(|e| e.to_string())?;
     serde_json::from_slice(&out.stdout).map_err(|e| format!("couldn't read kscreen-doctor: {e}"))
 }
 
@@ -214,7 +213,7 @@ pub fn apply(l: &Layout, log: &dyn Fn(String)) -> Result<(), String> {
     if args.is_empty() {
         return Err("none of the saved monitors are plugged in".into());
     }
-    let out = Command::new("kscreen-doctor").args(&args).output().map_err(|e| e.to_string())?;
+    let out = crate::system::cmd("kscreen-doctor").args(&args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         log("+ monitors set".into());
         Ok(())
@@ -498,11 +497,11 @@ pub fn apply_wallpaper(backup_folder: &Path, log: &dyn Fn(String)) -> Result<(),
             d.writeConfig('Image', {u}); d.writeConfig('PreviewImage', {u}); d.reloadConfig(); \
             if (d.readConfig('Image') == {u}) n++; }} print('wallpaper set on ' + n + ' of ' + screenCount + ' screens');",
             u = serde_json::to_string(&uri).unwrap());
-        let out = Command::new(q).args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &js]).output()
+        let out = crate::system::cmd(q).args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &js]).output()
             .map_err(|e| e.to_string())?;
         let res = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         for key in ["Image", "PreviewImage"] {
-            let _ = Command::new("kwriteconfig6").args(["--file", "kscreenlockerrc", "--group", "Greeter", "--group", "Wallpaper",
+            let _ = crate::system::cmd("kwriteconfig6").args(["--file", "kscreenlockerrc", "--group", "Greeter", "--group", "Wallpaper",
                 "--group", "org.kde.image", "--group", "General", "--key", key, &uri]).status();
         }
         let set_all = res.split("set on ").nth(1).and_then(|r| {

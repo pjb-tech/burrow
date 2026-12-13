@@ -29,7 +29,7 @@ pub struct Profile {
 }
 
 pub fn lines(cmd: &str, args: &[&str]) -> HashSet<String> {
-    let mut c = Command::new(cmd);
+    let mut c = crate::system::cmd(cmd);
     c.args(args);
     #[cfg(windows)]
     {
@@ -197,7 +197,7 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
     if sys.os == "windows" {
         for (a, _) in &apps {
             log(format!("• {}", a.name));
-            let mut c = Command::new("winget");
+            let mut c = crate::system::cmd("winget");
             c.args(["install", "--id", a.winget.as_deref().unwrap(), "--exact", "--silent",
                 "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]);
             if stream(c, log) { ok += 1; log("    + installed".into()) } else { log("    ! winget reported a problem".into()) }
@@ -218,17 +218,17 @@ pub fn install(ids: &[String], sys: &SystemInfo, log: &dyn Fn(String)) -> usize 
         }
         log(format!("• {} package(s) with {m} (your system asks for your password once)", pkgs.len()));
         let script = format!("{cmd} {}", pkgs.iter().map(|p| shq(p)).collect::<Vec<_>>().join(" "));
-        let mut c = Command::new("pkexec");
+        let mut c = crate::system::cmd("pkexec");
         c.args(["/bin/sh", "-c", &script]);
         if stream(c, log) { ok += pkgs.len(); log("    + installed".into()) } else { log(format!("    ! {m} reported a problem (or the password prompt was cancelled)")) }
     }
     let flats = pick("flatpak");
     if !flats.is_empty() {
         log(format!("• {} Flatpak(s) from Flathub (just for you, no password needed)", flats.len()));
-        let mut add = Command::new("flatpak");
+        let mut add = crate::system::cmd("flatpak");
         add.args(["remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"]);
         stream(add, log);
-        let mut c = Command::new("flatpak");
+        let mut c = crate::system::cmd("flatpak");
         c.args(["install", "--user", "-y", "--noninteractive", "flathub"]).args(&flats);
         if stream(c, log) { ok += flats.len(); log("    + installed".into()) } else { log("    ! flatpak reported a problem".into()) }
     }
@@ -262,7 +262,7 @@ pub fn run_in_terminal(script: &str, _log: &dyn Fn(String)) -> bool {
     let full = format!("{script} & call echo %^errorlevel% > \"{}\" & echo. & pause", done.display());
     // start "<title>" /wait cmd /s /c "<command>" - the title must be quoted or start runs it as a program,
     // and /s keeps the quotes inside <command> intact
-    let _ = Command::new("cmd").raw_arg(format!("/c start \"Burrow\" /wait cmd /s /c \"{full}\"")).status();
+    let _ = crate::system::cmd("cmd").raw_arg(format!("/c start \"Burrow\" /wait cmd /s /c \"{full}\"")).status();
     let rc = std::fs::read_to_string(&done).unwrap_or_default();
     let _ = std::fs::remove_file(&done);
     rc.trim() == "0"
@@ -283,7 +283,7 @@ pub fn run_in_terminal(script: &str, log: &dyn Fn(String)) -> bool {
         log("! no terminal app found to run the AUR step in".into());
         return false;
     };
-    let Ok(mut child) = Command::new(t).args(*args).args(["sh", "-c", &full]).env_remove("LD_LIBRARY_PATH").spawn()
+    let Ok(mut child) = crate::system::cmd(t).args(*args).args(["sh", "-c", &full]).spawn()
     else {
         log(format!("! couldn't open {t}"));
         return false;

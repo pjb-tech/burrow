@@ -331,9 +331,9 @@ fn open_folder(path: String) -> Result<(), String> {
     }
     let dir = if p.is_dir() { p } else { p.parent().map(|x| x.to_path_buf()).ok_or("bad path")? };
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(&dir).spawn();
+    let r = crate::system::cmd("explorer").arg(&dir).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(&dir).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(&dir).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -405,9 +405,9 @@ fn open_licenses() -> Result<(), String> {
     let file = dir.join("third-party-licenses.html");
     std::fs::write(&file, HTML).map_err(|e| e.to_string())?;
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(&file).spawn();
+    let r = crate::system::cmd("explorer").arg(&file).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(&file).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(&file).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -614,7 +614,7 @@ fn syncthing_open() -> Result<(), String> {
     }
     let running = std::net::TcpStream::connect_timeout(&"127.0.0.1:8384".parse().unwrap(), std::time::Duration::from_millis(300)).is_ok();
     if !running {
-        let mut c = std::process::Command::new("syncthing");
+        let mut c = crate::system::cmd("syncthing");
         c.args(["serve", "--no-browser"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         c.spawn().map_err(|e| format!("couldn't start Syncthing: {e}"))?;
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -624,9 +624,9 @@ fn syncthing_open() -> Result<(), String> {
 
 fn open_url(url: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let r = std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn();
+    let r = crate::system::cmd("cmd").args(["/c", "start", "", url]).spawn();
     #[cfg(not(windows))]
-    let r = std::process::Command::new("xdg-open").arg(url).env_remove("LD_LIBRARY_PATH").spawn();
+    let r = crate::system::cmd("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 

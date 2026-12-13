@@ -268,7 +268,7 @@ fn download(url: &str, part: &Path, version: &str, progress: &dyn Fn(u64, u64, S
 /// Start the new Burrow (or its installer). The caller then exits.
 pub fn launch_pending() -> Result<(), String> {
     let p = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no update is waiting")?;
-    let mut c = std::process::Command::new(&p);
+    let mut c = crate::system::cmd(&p);
     // don't hand the old AppImage's library paths to the new one
     for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "LD_LIBRARY_PATH", "GDK_PIXBUF_MODULE_FILE", "GIO_MODULE_DIR",
               "GTK_PATH", "GSETTINGS_SCHEMA_DIR"] {

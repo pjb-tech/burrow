@@ -56,7 +56,7 @@ pub fn rclone() -> Option<String> {
 }
 
 fn rc() -> Command {
-    let mut c = Command::new("rclone");
+    let mut c = crate::system::cmd("rclone");
     c.arg("--config").arg(conf());
     #[cfg(windows)]
     {
@@ -359,7 +359,7 @@ pub mod proton {
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     fn cmd(exe: &Path) -> Command {
-        let mut c = Command::new(exe);
+        let mut c = crate::system::cmd(exe);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

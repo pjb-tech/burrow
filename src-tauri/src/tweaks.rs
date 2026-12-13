@@ -4,7 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -157,7 +156,7 @@ pub fn for_this_pc(sys: &crate::system::SystemInfo) -> Vec<Tweak> {
 
 // ---------- KDE config
 fn kread(file: &str, groups: &[&str], key: &str) -> Option<String> {
-    let mut c = Command::new("kreadconfig6");
+    let mut c = crate::system::cmd("kreadconfig6");
     c.args(["--file", file]);
     for g in groups {
         c.args(["--group", g]);
@@ -188,7 +187,7 @@ fn kread_user(file: &str, groups: &[&str], key: &str) -> Option<String> {
 }
 
 fn kwrite(file: &str, groups: &[&str], key: &str, value: Option<&str>) -> bool {
-    let mut c = Command::new("kwriteconfig6");
+    let mut c = crate::system::cmd("kwriteconfig6");
     c.args(["--file", file]);
     for g in groups {
         c.args(["--group", g]);
@@ -204,7 +203,7 @@ fn kwrite(file: &str, groups: &[&str], key: &str, value: Option<&str>) -> bool {
 fn run_fixed(cmds: &[&[&str]], log: &dyn Fn(String)) {
     for cmd in cmds {
         if crate::system::on_path(cmd[0]) {
-            let ok = Command::new(cmd[0]).args(&cmd[1..]).status().map(|s| s.success()).unwrap_or(false);
+            let ok = crate::system::cmd(cmd[0]).args(&cmd[1..]).status().map(|s| s.success()).unwrap_or(false);
             log(format!("    $ {}{}", cmd.join(" "), if ok { "" } else { "  (failed)" }));
         }
     }
@@ -281,7 +280,7 @@ fn elevate(lines: &[String], log: &dyn Fn(String)) -> bool {
     let outer = format!("$p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList \
         '-NoProfile','-EncodedCommand','{enc}'; exit $p.ExitCode");
     log("    (Windows asks for admin permission)".into());
-    let ok = Command::new("powershell").args(["-NoProfile", "-Command", &outer]).status().map(|s| s.success()).unwrap_or(false);
+    let ok = crate::system::cmd("powershell").args(["-NoProfile", "-Command", &outer]).status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         log("    ! the admin step was cancelled or failed".into());
     }
