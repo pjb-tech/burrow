@@ -80,7 +80,12 @@ pub struct Manifest {
 /// The old home folder and this PC's, when they differ.
 fn home_swap(m: &Manifest) -> Option<(String, String)> {
     let now = dirs::home_dir()?.to_string_lossy().into_owned();
-    (!m.home.is_empty() && m.home != now).then(|| (m.home.clone(), now))
+    // the backup folder isn't trusted: only a real home-like folder (absolute, at least two levels deep, like
+    // /home/name or C:\Users\Name), or a backup saying "/" would rewrite every path in every file
+    let p = Path::new(&m.home);
+    let deep = p.is_absolute() && p.components().filter(|c| matches!(c, Component::Normal(_))).count() >= 2;
+    let sane = deep && m.home.len() < 260 && !m.home.chars().any(char::is_control);
+    (sane && m.home != now).then(|| (m.home.clone(), now))
 }
 
 /// A settings file's contents with the old home folder swapped for this PC's (also written with / or as escaped
@@ -597,6 +602,17 @@ pub fn restore(snap: &Path, ids: &[String], os: &str, games: &[GameFound], log: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_home_folders_in_a_backup_are_ignored() {
+        let m = |home: &str| Manifest { burrow_manifest: 1, host: "x".into(), os: "linux".into(), system: "x".into(),
+            created: "x".into(), apps: BTreeMap::new(), failed: 0, home: home.into() };
+        for bad in ["", "/", "/home", "relative/path", "/home/a\nb"] {
+            assert!(home_swap(&m(bad)).is_none(), "{bad:?}");
+        }
+        #[cfg(unix)]
+        assert!(home_swap(&m("/home/someone-else")).is_some());
+    }
 
     #[test]
     fn restore_swaps_the_old_home_folder() {
